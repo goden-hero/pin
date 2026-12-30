@@ -1,0 +1,20 @@
+.env/
+.env
+.env.*
+.venv/
+__pycache__/
+*.py[cod]
+data/
+release/
+subjects.json
+*.sqlite*
+*.gguf
+*.pdf
+.pytest_cache/
+.ruff_cache/
+
+# Local evaluation records include text from private notes
+qa/raw.jsonl
+qa/results.jsonl
+qa/report.html
+qa/review.jsonl
