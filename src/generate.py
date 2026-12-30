@@ -222,7 +222,7 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
                     options={"num_ctx": 8192, "num_predict": {"brief": 320, "detailed": 800,
                                                             "comprehensive": 1400}[depth],
                              "temperature": 0})
-                verified = explain.verified_sentences(response, parts, depth)
+                verified = explain.verified_sentences(response, parts, depth, query)
                 prose = explain.paragraphs(verified)
                 if attached and not any(p.source == 1 and p.start == parts[0].start and p.end == parts[0].end
                                         for item in prose for p in (item, *item.also)):
@@ -259,9 +259,15 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
                 models.selection_warning = reason + " Showing exact excerpts."
                 yield from parts[:limits.passages]
                 return
+            # Fall back to the same evidence pool the model saw. Most focused
+            # questions have no overview outline, so organized([]) alone used
+            # to discard even direct matches.
             excerpts = organized([], selection_candidates(query, hits, depth), hits, depth)
             if not excerpts:
-                raise ModelError(reason + " Open the matching sources below.")
+                excerpts = explain.direct_excerpts(query, parts, depth)
+            if not excerpts:
+                models.selection_warning = reason + " Check the matching sources below."
+                return
             models.selection_warning = reason + " Showing exact excerpts."
             yield from excerpts
             return

@@ -1,0 +1,92 @@
+"""Regression checks for citation mistakes found during manual answer review."""
+import json
+from unittest import TestCase
+
+from src.explain import (contextual, direct_excerpts, facts, paragraphs, request, supported,
+                         verified_sentences)
+from src.passages import Evidence, candidates
+from src.research import numbered_parts
+from src.coverage import overview_key
+
+
+def proof(text, source=1):
+    return Evidence(source, 0, len(text), text)
+
+
+class GroundingTests(TestCase):
+    def test_same_prompt_for_different_topics_with_no_built_in_walkthrough(self):
+        systems = []
+        for topic in ("Ethernet", "Photosynthesis"):
+            records = [proof(f"{topic} is described in paragraph {i}.") for i in range(4)]
+            messages, _ = request(f"What is {topic}?", "", records, "detailed")
+            systems.append(messages[0]["content"])
+            self.assertNotIn(topic, systems[-1])
+            body = json.loads(messages[1]["content"])
+            self.assertEqual([p["text"] for p in body["evidence"]], [p.text for p in records])
+        self.assertEqual(systems[0], systems[1])
+
+    def test_overview_can_be_followed_by_an_example_request(self):
+        self.assertEqual(overview_key("What is Ethernet? Explain it through a single frame."), "ethernet")
+        self.assertEqual(overview_key("Why does a frame need a minimum length?"), "")
+
+    def test_each_component_request_and_cross_model_comparison_differ(self):
+        text = "The garden model contains two ordered layers: soil (layer 1), and canopy (layer 2)."
+        self.assertEqual(numbered_parts(text, "Explain each garden layer starting with soil."),
+                         ["soil layer", "canopy layer"])
+        self.assertFalse(numbered_parts(text, "How do garden layers map to the ecosystem model?"))
+
+    def test_keep_list_subject_in_the_source_range(self):
+        body = "An earlier fact. The new engine does the following:\n\nUses a motor with three gears."
+        start = body.index("Uses")
+        ref = contextual(Evidence(1, start, len(body), body[start:]), {"text": body})
+        self.assertTrue(ref.text.startswith("The new engine"))
+        self.assertEqual(body[ref.start:ref.end], ref.text)
+
+    def test_actor_and_role_must_agree(self):
+        refs = [proof("The transmitter generates a check sequence for the data."),
+                proof("The receiver checks the sequence and detects errors.", 2)]
+        self.assertFalse(supported("The receiver generates a check sequence for the data.", refs))
+        self.assertTrue(supported("The transmitter generates a check sequence for the data.", refs[:1]))
+        self.assertFalse(supported("The server receives the request and responds with an offer.",
+                                   [proof("A server receiving a discovery message responds with an offer.")]))
+
+    def test_field_listing_is_not_evidence_of_function(self):
+        refs = [proof("The header contains a position field and a flag field."),
+                proof("The sender sets the flag field to mark the last fragment.", 2)]
+        self.assertFalse(supported("The position field indicates the last fragment.", refs))
+        self.assertTrue(supported("The flag field indicates the last fragment.", refs))
+
+    def test_qualifications_and_comparison_direction_matter(self):
+        self.assertFalse(supported("A terminal does not communicate directly with the server.",
+                                   [proof("Typically a terminal does not communicate directly with the server.")]))
+        self.assertFalse(supported("The B2 standard is backward compatible with the B2 standard.",
+                                   [proof("The A1 standard is backward compatible with the B2 standard.")]))
+        self.assertFalse(supported("To measure the length of an error burst, we need the exact location of each error.",
+                                   [proof("For error correction we need the exact location of each error.")]))
+        self.assertFalse(supported("Packet delivery can lead to congestion.",
+                                   [proof("Packet delivery and congestion are separate topics.")]))
+
+    def test_units_and_negative_qualifiers(self):
+        self.assertEqual(facts("A 40-byte header"), facts("40 bytes"))
+        self.assertNotEqual(facts("A 40-bit header"), facts("40 bytes"))
+        self.assertNotEqual(facts("A 10-Mbps link"), facts("A 10-MBps link"))
+        refs = [proof("Travel time depends on speed and distance and has nothing to do with packet size.")]
+        self.assertTrue(supported("Travel time depends on speed and distance but not packet size.", refs))
+        self.assertFalse(supported("Travel time depends on speed, distance and packet size.", refs))
+
+    def test_restore_a_standalone_claim_but_never_a_dangling_pronoun(self):
+        parts = [proof("A byte contains eight bits."), proof("This means a byte contains eight bits.", 2)]
+        payload = {"sentences": [{"text": "A byte contains 42 bits.", "refs": [1]},
+                                 {"text": parts[1].text, "refs": [2]},
+                                 {"text": parts[0].text, "refs": [1]}]}
+        answer = paragraphs(verified_sentences(payload, parts, "detailed", "How many bits are in a byte?"))
+        self.assertEqual([p.summary for p in answer], [parts[0].text])
+        self.assertEqual(verified_sentences(payload, parts, "detailed", "How do plants absorb light?"), [])
+
+    def test_fallback_does_not_need_a_predefined_outline(self):
+        text = "A light microscope uses lenses to magnify a specimen."
+        hits = [{"text": "A different topic concerns water and plants.\n\n" + text}]
+        result = direct_excerpts("How does a microscope magnify a specimen?", candidates(hits), "detailed")
+        self.assertEqual([p.text for p in result], [text])
+        self.assertEqual(result[0].text, hits[0]["text"][result[0].start:result[0].end])
+        self.assertEqual(direct_excerpts("How do jets work?", candidates(hits), "brief"), [])
