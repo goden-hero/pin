@@ -1,0 +1,17 @@
+[Unit]
+Description=pin study notes on Tailscale
+
+[Service]
+Type=exec
+WorkingDirectory=%h/RAG
+# Give Ollama a moment at boot. Keyword search still works if Ollama is offline.
+ExecStartPre=-/usr/bin/curl --noproxy "*" --silent --show-error --fail --output /dev/null --max-time 2 --retry 4 --retry-delay 2 --retry-connrefused http://127.0.0.1:11434/api/tags
+# Let the shell resolve the address. A failed lookup or bind triggers a retry.
+ExecStart=:/bin/sh -ec 'address=$(/usr/bin/tailscale ip -4); exec .env/bin/python -u main.py serve --host "$address" --port 8765'
+Restart=on-failure
+RestartSec=15s
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

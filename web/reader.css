@@ -1,0 +1,72 @@
+* { box-sizing: border-box; }
+:root {
+  --green: #245847; --ink: #23342b; --muted: #667267; --line: #dedfd5;
+  color: var(--ink); background: #fbfaf6; font: 15px/1.55 Lato, "Segoe UI", sans-serif;
+  scroll-padding-top: 96px;
+}
+body { margin: 0; }
+a { color: var(--green); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 3px; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+header { position: sticky; top: 0; z-index: 2; height: 68px; display: flex; align-items: center;
+  gap: 24px; background: #fbfaf6f7; padding: 0 max(24px, (100% - 1160px) / 2); border-bottom: 1px solid var(--line); }
+.brand { font: bold 29px Georgia, serif; letter-spacing: -1px; }
+header span { border-left: 1px solid var(--line); padding-left: 24px; color: var(--muted);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.jump { margin-left: auto; background: var(--green); color: #fff; padding: 8px 16px; font-weight: bold;
+  display: flex; align-items: center; gap: 9px; border-radius: 10px; white-space: nowrap; font-size: 14px; }
+.jump::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: #ffe49a; }
+.jump:hover { background: #163f32; text-decoration: none; }
+.layout { display: grid; grid-template-columns: 244px minmax(0,1fr); gap: clamp(30px,6vw,88px);
+  width: min(1160px, 100% - 48px); margin: 0 auto; }
+aside { position: sticky; top: 95px; align-self: start; }
+summary { cursor: pointer; color: var(--green); font-weight: 700; padding: 10px; }
+aside summary, .metadata, .page span { text-transform: uppercase; letter-spacing: 1.4px;
+  font: bold 12px/1.45 Lato, "Segoe UI", sans-serif; }
+nav { display: flex; flex-direction: column; overflow: auto; max-height: calc(100dvh - 164px);
+  padding-right: 5px; scrollbar-width: thin; overscroll-behavior: contain; }
+nav a { font-size: 14px; padding: 8px 12px; border-radius: 7px; color: #546359; overflow-wrap: anywhere; }
+nav a[aria-current] { background: #e0ebdf; color: #164531; font-weight: 700; }
+nav a:hover { background: #ecede6; text-decoration: none; }
+main { max-width: 770px; padding: 44px 0 30vh; overflow-wrap: anywhere; }
+.metadata { color: var(--green); }
+.filename { color: var(--muted); font-size: 14px; }
+h1,h2,h3,h4 { text-wrap: pretty; color: #21392d; }
+h1 { font: 500 clamp(28px,3.1vw,43px)/1.15 Georgia, serif; margin: 10px 0; letter-spacing: -.7px; }
+article { margin-top: 28px; font: 18px/1.72 Georgia, "Times New Roman", serif; }
+.page { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  border-top: 1px solid var(--line); padding: 15px 0; margin-top: 30px; color: var(--muted); }
+.page a { font: 600 14px/1.4 Lato, sans-serif; }
+h2, h3, h4 { margin: 18px 0 9px; line-height: 1.26; }
+h2 { font-size: 1.47em; }
+h3 { font-size: 1.24em; }
+h4 { font-size: 1.1em; }
+p { margin: .25em 0; white-space: pre-wrap; }
+.gap { height: .48em; }
+.gap + .gap { display: none; }
+.mono, pre { font: 14px/1.6 ui-monospace, monospace; background: #f0f1ea; white-space: pre-wrap; padding: 4px 12px; margin: 0; }
+.table { overflow-x: auto; margin: 18px 0; }
+table { border-collapse: collapse; width: 100%; font: 16px/1.6 Lato, sans-serif; }
+td { padding: 10px 14px; border: 1px solid var(--line); min-width: 105px; vertical-align: top; }
+tr:first-child { font-weight: bold; background: #e9efe6; }
+mark { color: #322a18; background: #ffe59c; box-decoration-break: clone; -webkit-box-decoration-break: clone;
+  box-shadow: 0 2px #ffe59c, 0 -2px #ffe59c; border-radius: 2px; }
+#evidence { scroll-margin-top: 18vh; }
+#markdown { margin-top: 32px; border-top: 1px solid var(--line); padding-top: 12px; }
+@media (max-width: 800px) {
+  .layout { display: block; width: min(710px, 100% - 36px); }
+  header { gap: 14px; padding-inline: 18px; height: 60px; }
+  header span { padding-left: 14px; font-size: 13px; }
+  aside { position: static; border-bottom: 1px solid var(--line); padding: 6px 0; }
+  aside summary { padding-left: 0; }
+  nav { max-height: 38vh; }
+  main { padding-top: 26px; }
+  article { font-size: 17px; }
+  .jump { padding: 7px 12px; }
+}
+@media (max-width: 500px) { header span { display: none; } }
+@media print {
+  header, aside, #markdown, .page a { display: none; }
+  .layout { display: block; width: 100%; }
+  main { padding: 0; }
+}

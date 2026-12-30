@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>pin · Study your notes</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/workspace.css">
+  <link rel="icon" href="/pin.svg">
+  <script defer src="/app.js"></script>
+  <script defer src="/study.js"></script>
+  <script defer src="/workspace.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+    <symbol id="books" viewBox="0 0 24 24"><path d="M4 4v16M8 4v16m4-14v14m3-16 5 16"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M3 5q4-2 9 1 5-3 9-1v14q-4-2-9 1-5-3-9-1zm9 1v14"/></symbol>
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m3 7 9-4 9 4-9 4zm0 5 9 4 9-4M3 17l9 4 9-4"/></symbol>
+    <symbol id="link" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="m11 7-5 9m7-9 5 9M8 18h8"/></symbol>
+    <symbol id="compare" viewBox="0 0 24 24"><path d="M4 8h16l-4-4m4 12H4l4 4"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="message" viewBox="0 0 24 24"><path d="M20.5 11.5a8.5 8.5 0 0 1-12 7.75L3 21l1.75-5.5a8.5 8.5 0 1 1 15.75-4Z"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-4L4 9m0-5v5h5m-5 5a8 8 0 0 0 14 4l2-3m0 5v-5h-5"/></symbol>
+    <symbol id="go" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor"/></symbol>
+    <symbol id="cards" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="13" rx="2"/><path d="M6 5h12M9 2h6"/></symbol>
+    <symbol id="pencil" viewBox="0 0 24 24"><path d="M15 5l4 4M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z"/></symbol>
+    <symbol id="journal" viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="2"/><path d="M3 8h4m-4 4h4m-4 4h4m4-8h5m-5 4h4"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4l7-7m-7 7 7 7"/></symbol>
+    <symbol id="widen" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6M4 14v6h6"/></symbol>
+    <symbol id="split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
+  </svg>
+  <button id="shade" aria-label="Close sidebar"></button>
+  <aside id="sidebar">
+    <div class="brand">
+      <img src="/pin.svg" width="34" height="34" alt="">
+      pin
+      <button id="closeMenu" class="icon-button" aria-label="Close sidebar"><svg><use href="#close"/></svg></button>
+    </div>
+    <button id="new"><svg><use href="#plus"/></svg> New chat <kbd>Ctrl K</kbd></button>
+    <div class="study-tools">
+      <button id="deck" aria-haspopup="dialog"><svg><use href="#cards"/></svg> Flashcards <small id="due"></small></button>
+      <button id="glossary" aria-haspopup="dialog"><svg><use href="#book"/></svg> Glossary</button>
+    </div>
+    <nav aria-label="Subjects">
+      <h2>Subjects</h2>
+      <div id="subjects"></div>
+    </nav>
+    <section id="recent">
+      <h2>Recent chats</h2>
+      <p>New messages disappear on reload.</p>
+      <div id="history"></div>
+    </section>
+    <footer>
+      <div><strong id="count">Reading library…</strong><span id="progress">Local notes</span></div>
+      <button id="sync" class="icon-button" title="Refresh notes and embeddings" aria-label="Refresh notes and embeddings"><svg><use href="#refresh"/></svg></button>
+    </footer>
+  </aside>
+  <main id="desk">
+    <div class="desk-bar">
+      <button id="openMenu" class="icon-button" aria-label="Open sidebar"><svg><use href="#menu"/></svg></button>
+      <div class="desk-tabs" role="group" aria-label="Workspace">
+        <button id="chatTab" aria-pressed="true"><svg><use href="#message"/></svg>Chat</button>
+        <button id="notesTab" aria-pressed="false"><svg><use href="#journal"/></svg>Notebook</button>
+      </div>
+      <button id="resumeReader" class="quiet" hidden><svg><use href="#book"/></svg>Reader</button>
+      <header id="chatFilters">
+      <label><svg><use href="#layers"/></svg><select id="unit" aria-label="Unit"><option value="">All units</option></select><svg><use href="#down"/></svg></label>
+      <label><select id="collection" aria-label="Collection"><option value="">All collections</option></select><svg><use href="#down"/></svg></label>
+      <label id="model"><i></i>
+        <select id="modelPicker" aria-label="Answer model"><option value="">Local model</option></select>
+        <svg><use href="#down"/></svg>
+      </label>
+      </header>
+    </div>
+    <div id="notice" role="status" hidden></div>
+    <div id="chatArea">
+    <div id="thread" hidden><div id="turns"></div></div>
+    <div id="home">
+      <div id="intro">
+        <img src="/book.svg" alt="" width="226" height="136">
+        <h1>What are we studying?</h1>
+      </div>
+      <form id="composer">
+        <div id="attachment" hidden>
+          <div><strong id="anchorTitle"></strong><span id="anchorText"></span></div>
+          <button id="removeAnchor" type="button" class="icon-button" aria-label="Remove passage" title="Remove passage"><svg><use href="#close"/></svg></button>
+        </div>
+        <textarea rows="2" id="question" maxlength="1200" aria-label="Question" placeholder="Ask anything about your notes…"></textarea>
+        <div class="tools">
+          <div class="modes" role="group" aria-label="Mode">
+            <button type="button" id="ask" aria-pressed="true" title="Answer with citations"><svg><use href="#message"/></svg> Ask</button>
+            <button type="button" id="searchMode" aria-pressed="false" title="Find passages without generating an answer"><svg><use href="#search"/></svg> Search</button>
+          </div>
+          <button type="button" id="thinking" role="switch" aria-checked="false" disabled>
+            <span aria-hidden="true"></span>Thinking
+          </button>
+          <select id="depth" aria-label="Answer depth" title="Answer depth">
+            <option value="brief">Brief</option>
+            <option value="detailed" selected>Detailed</option>
+            <option value="comprehensive">Comprehensive</option>
+          </select>
+          <button type="button" id="exact" aria-pressed="false" hidden>Exact phrase</button>
+          <button id="send" title="Send question" aria-label="Send question"><svg><use href="#up"/></svg></button>
+        </div>
+      </form>
+      <section id="quick" aria-label="Quick matches" hidden>
+        <div class="quick-caption" role="status">Open a passage <span>Enter searches all matches</span></div>
+        <div id="quickLinks"></div>
+      </section>
+      <div id="examples"></div>
+    </div>
+    </div>
+    <section id="notebook" aria-label="Notebook" hidden>
+      <div id="library">
+        <div class="notes-heading">
+          <h1>My notes</h1>
+          <button class="solid" id="newNote"><svg><use href="#plus"/></svg>New note</button>
+        </div>
+        <input id="noteFilter" type="search" placeholder="Find a note by title, subject or unit…" aria-label="Find a saved note">
+        <div id="draftList"></div>
+        <p id="libraryStatus" role="status"></p>
+        <div id="noteList"></div>
+      </div>
+      <form id="editor" hidden>
+        <div class="editor-actions">
+          <button type="button" class="quiet" id="allNotes"><svg><use href="#back"/></svg>My notes</button>
+          <button type="button" class="quiet" id="discardNote" hidden>Discard draft</button>
+          <button type="submit" class="solid" id="saveNote" title="Save to KnowledgeBase (Ctrl+S)">Save note</button>
+        </div>
+        <div class="paper">
+          <div class="note-meta">
+            <label>Subject<select id="noteSubject" required></select></label>
+            <label>Unit<input id="noteUnit" maxlength="40" placeholder="Optional"></label>
+          </div>
+          <input id="noteTitle" maxlength="200" placeholder="Untitled note" aria-label="Note title" required>
+          <textarea id="noteBody" placeholder="Write in your own words, or add a quote from the reader…" aria-label="Note text" maxlength="50000" required></textarea>
+        </div>
+        <div class="editor-foot">
+          <span id="saveStatus" role="status"></span>
+          <button type="button" id="saveCopy" class="quiet" hidden>Save as copy</button>
+          <span id="wordCount"></span>
+        </div>
+      </form>
+    </section>
+  </main>
+  <section id="readerPane" aria-label="Lecture reader" hidden>
+    <div class="reader-bar">
+      <button id="backToDesk" class="icon-button" aria-label="Return to workspace"><svg><use href="#back"/></svg></button>
+      <svg aria-hidden="true"><use href="#book"/></svg>
+      <strong id="readerTitle">Reader</strong>
+      <button id="takeNotes" class="quiet"><svg><use href="#pencil"/></svg>Take notes</button>
+      <button id="focusReader" class="icon-button" aria-label="Expand reader" title="Expand reader"><svg><use href="#widen"/></svg></button>
+      <button id="closeReader" class="icon-button" aria-label="Close reader" title="Close reader"><svg><use href="#close"/></svg></button>
+    </div>
+    <div id="citationBar" role="group" aria-label="Passages cited in this answer" hidden>
+      <button class="quiet" id="prevCitation"><svg><use href="#back"/></svg>Previous</button>
+      <span id="citationCount" aria-live="polite"></span>
+      <button class="quiet" id="nextCitation">Next<svg><use href="#go"/></svg></button>
+    </div>
+    <div id="readerTools" hidden>
+      <select id="contents" aria-label="Lecture contents"></select>
+      <button class="icon-button" id="findLecture" title="Find in this lecture" aria-label="Find in this lecture" aria-expanded="false"><svg><use href="#search"/></svg></button>
+      <button class="quiet" id="jump" title="Jump to the cited passage"><i></i>Highlight</button>
+      <button class="quiet" id="quote" title="Insert the selected text or highlighted passage in your note">Add quote</button>
+      <button class="quiet" id="askPassage" title="Ask about selected text or the highlighted passage"><svg><use href="#message"/></svg>Ask<span> about this</span></button>
+    </div>
+    <form id="findBar" hidden role="search" aria-label="Find in lecture">
+      <input type="search" id="findText" aria-label="Find in this lecture" maxlength="160" placeholder="Find in this lecture…">
+      <span id="findCount" aria-live="polite"></span>
+      <button id="findPrev" class="icon-button" type="button" aria-label="Previous match" title="Previous match (Shift+Enter)"><svg><use href="#up"/></svg></button>
+      <button id="findNext" class="icon-button" type="submit" aria-label="Next match" title="Next match (Enter)"><svg><use href="#down"/></svg></button>
+      <button id="findClose" class="icon-button" type="button" aria-label="Close find" title="Close find (Esc)"><svg><use href="#close"/></svg></button>
+    </form>
+    <p id="readerStatus" role="status"></p>
+    <div id="readerScroll" tabindex="0" aria-label="Lecture text"><div id="lecture"></div></div>
+  </section>
+  <dialog id="originalPanel" aria-label="Original page">
+    <form id="scanTools">
+      <button type="button" id="previousScan" aria-label="Previous original page" title="Previous page (←)">←</button>
+      <label><span id="scanKind">Page</span> <input id="scanNumber" type="number" min="1" required aria-label="Go to original page"></label>
+      <span id="scanCount"></span>
+      <button type="button" id="nextScan" aria-label="Next original page" title="Next page (→)">→</button>
+      <button type="button" id="closeOriginal" class="icon-button" aria-label="Close original"><svg><use href="#close"/></svg></button>
+    </form>
+    <p id="scanStatus" role="status"></p>
+    <img id="originalPage" alt="Original page from this lecture">
+  </dialog>
+  <dialog id="termsPanel" aria-labelledby="termsTitle">
+    <div class="panel-head">
+      <h2 id="termsTitle">Glossary</h2>
+      <button id="closeTerms" class="icon-button" aria-label="Close glossary"><svg><use href="#close"/></svg></button>
+    </div>
+    <p id="termScope"></p>
+    <input type="search" id="termFilter" aria-label="Filter abbreviations and names" placeholder="Find an abbreviation or its full name…" autofocus>
+    <p id="termStatus" role="status"></p>
+    <div id="termList"></div>
+  </dialog>
+  <dialog id="cardsPanel" aria-labelledby="cardsTitle">
+    <div class="panel-head">
+      <h2 id="cardsTitle">Flashcards</h2>
+      <button id="closeCards" class="icon-button" aria-label="Close flashcards"><svg><use href="#close"/></svg></button>
+    </div>
+    <div id="cardError" class="warning" role="alert" hidden>Could not save changes. Check your browser storage.</div>
+    <div id="cardContent"></div>
+  </dialog>
+</body>
+</html>
