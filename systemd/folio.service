@@ -1,5 +1,5 @@
 [Unit]
-Description=pin study notes on Tailscale
+Description=pin study notes
 
 [Service]
 Type=exec
