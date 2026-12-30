@@ -20,7 +20,8 @@ consist consists mean means called examples example""".split())
 TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 QUESTION_WORDS = {"purpose", "instead", "used", "find", "handles", "handle", "detail", "details",
                   "role", "function", "functions", "explanation", "meaning"}
-COMPARE = re.compile(r"\b(compare|comparison|differences?|differentiate|distinguish|contrast|vs|versus)\b", re.I)
+COMPARE = re.compile(r"\b(compare[ds]?|comparison|differences?|differ(?:s)?|differentiate|distinguish|"
+                     r"contrast|vs|versus|map to)\b", re.I)
 QUIZ = re.compile(r"\b(quiz|question bank)\b", re.I)
 BOILERPLATE = re.compile(r"objective and outcome|course outcome|syllabus|recap of previous")
 FOLLOW_UP = re.compile(r"\b(it|its|these|those|them|they|that|this|former|latter|above)\b|"

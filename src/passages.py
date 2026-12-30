@@ -39,7 +39,8 @@ def paragraphs(text):
             end = line.end()
             continue
         if (end and text[end - 1] not in ".!?;:|" and text[start] != "#"
-                and end - start >= 35 and line[0][0].islower()):
+                and end - start >= 35 and (line[0][0].islower() or
+                    (re.search(r"\b[A-Z]{2,}$", text[start:end]) and re.match(r"[A-Z]{2,} \w", line[0])))):
             end = line.end()
             continue
         if end:

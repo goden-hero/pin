@@ -13,7 +13,7 @@ from .depth import BRIEF, DEPTHS, answer_depth
 from .embeddings import ModelError
 from .glossary import glossary_entries, lookup_term
 from .sequence import continuations
-from .retrieve import HIT_FIELDS, TOKEN, keywords, search, shingles
+from .retrieve import COMPARE, HIT_FIELDS, TOKEN, keywords, search, shingles
 
 MAX_SOURCES = 12
 MAX_TOPICS = 8
@@ -58,7 +58,7 @@ def plan(models, tag, question, previous, hits):
 def numbered_parts(text, question):
     """Recognize a note's own ordered taxonomy, e.g. 'input (stage 1), output (stage 2)'."""
     words = set(keywords(question))
-    if BRIEF.search(question):
+    if BRIEF.search(question) or COMPARE.search(question):
         return []
     for line in text.casefold().splitlines():
         lead, _, items = line.partition(":")
@@ -68,7 +68,8 @@ def numbered_parts(text, question):
                              r"\(([a-z]+) (\d{1,2})\)", items)
         if (2 <= len(matches) <= MAX_TOPICS and len({kind for _, kind, _ in matches}) == 1
                 and all(int(n) == i for i, (_, _, n) in enumerate(matches, 1))
-                and not any(words.intersection(keywords(name)) for name, _, _ in matches)):
+                and (re.search(r"\b(?:each|every|all)\b", question, re.I) or
+                     not any(words.intersection(keywords(name)) for name, _, _ in matches))):
             return [f"{name} {kind}" for name, kind, _ in matches]
     return []
 

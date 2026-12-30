@@ -112,6 +112,10 @@ VERB = re.compile(r"\b(?:is|are|was|were|has|have|had|be|can|must|does|will|may|
 
 def overview_key(question):
     """Only widen a topic overview. A question about one field keeps its focus."""
+    # "What is X? Walk me through an example." is still an overview.
+    first, _, follow = question.partition("?")
+    if re.match(r"\s*(?:explain (?:it|this)|walk me through|give (?:me )?an example)\b", follow, re.I):
+        question = first
     if COMPARE.search(question) or FOCUSED.search(question):
         return ""
     question = re.sub(r"\bwhat['’]s\b", "what is", question, flags=re.I)
@@ -130,6 +134,9 @@ def overview_key(question):
 def requested_aspects(question):
     if (not re.search(r"\bethernet\b", question, re.I) or COMPARE.search(question)
             or FOCUSED.search(question) or not re.search(r",|\band\b", question, re.I)):
+        return []
+    # A size question needs quantities, not the history of a 'standard'.
+    if re.search(r"\b(?:how (?:large|big|much|long)|size|length|minimum|maximum)\b", question, re.I):
         return []
     selected = []
     for item in OUTLINES["ethernet"][1:]:

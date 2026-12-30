@@ -11,7 +11,7 @@ STEP = re.compile(r"^(?:[-*•]\s*)?(?:step\s+([1-9])\b|([1-9])[.)](?!\d))", re.
 HEADING = re.compile(r"^#{1,6}\s+(.+)", re.M)
 PROCESS = re.compile(r"\b(?:how|steps?|stages?|process|procedure|handshake|handshaking|"
                      r"sequence|walk me through|what happens|explain)\b", re.I)
-LEAD = re.compile(r"\b(?:steps?|stages?|phases?|messages?|as follows|procedure)\b", re.I)
+LEAD = re.compile(r"\b(?:steps?|stages?|phases?|processes|messages?|as follows|procedure)\b", re.I)
 GENERIC = {"happens", "process", "step", "steps", "stage", "stages", "procedure", "works", "sequence"}
 
 
@@ -39,26 +39,55 @@ def continuations(path, question, hits, depth, scope):
                         sum(bool(STEP.match(line)) for line in row["text"].splitlines()) >= 3):
                     additions[row["id"]] = dict(row, images=json.loads(row["images"]))
                     break
+        # A named sequence can run across several book pages. Look for
+        # explicit list introductions mentioning the requested abbreviation.
+        introductions = []
+        for name in dict.fromkeys(re.findall(r"\b[A-Z]{2,8}\b", question)):
+            where, args = filters(*scope)
+            rows = db.execute(f"""SELECT {HIT_FIELDS} FROM terms JOIN chunks c ON c.id=terms.rowid
+                JOIN documents d ON d.id=c.doc WHERE terms MATCH ? {where}
+                ORDER BY bm25(terms), c.id LIMIT 8""", [f'body:"{name}" AND body:steps', *args])
+            for row in rows:
+                if re.search(r"\bsteps\b[^:]{0,25}:\s*[*•-] \w", row["text"], re.I):
+                    introductions.append(dict(row, images=json.loads(row["images"])))
+                    break
+            if introductions:
+                break
         initial = len(additions)
-        for hit in hits[:6]:
-            if not LEAD.search(hit["text"][-225:]) or QUIZ.search(hit["title"]):
+        for hit in [*introductions, *hits]:
+            if hit.get("guide") or QUIZ.search(hit["title"]):
+                continue
+            tail = hit["text"][-350:]
+            lead = LEAD.search(tail)
+            bullets = re.search(r"\bsteps\b[^:]{0,25}:\s*[*•-] \w", tail, re.I)
+            if not (lead or hit in hits[:3]):
                 continue
             # Chunk ids are global. A simple +1 can silently cross a file boundary.
             rows = db.execute(f"""SELECT {HIT_FIELDS} FROM chunks c JOIN documents d ON d.id=c.doc
-                WHERE c.doc=(SELECT doc FROM chunks WHERE id=?) AND c.id>? ORDER BY c.id LIMIT 2""",
+                WHERE c.doc=(SELECT doc FROM chunks WHERE id=?) AND c.id>? ORDER BY c.id LIMIT 3""",
                               (hit["id"], hit["id"]))
-            for row in rows:
-                if not any(STEP.match(line) for line in row["text"].splitlines()):
+            for distance, row in enumerate(rows, 1):
+                body = row["text"]
+                # Textbook chunks overlap. Keep a continuation that explains
+                # the same terms, but never cross a lecture or unit boundary.
+                overlap = distance == 1 and body[:60] in tail and len(body) > 60
+                shared = {w.rstrip("s") for w in words} & {w.rstrip("s") for w in re.findall(r"\w+", body.lower())}
+                numbered = lead and any(STEP.match(line) for line in body.splitlines())
+                if not (numbered or (bullets and shared) or (overlap and len(shared) >= 2)):
                     break
-                additions[row["id"]] = dict(row, images=json.loads(row["images"]))
-            if len(additions) > initial:
+                additions[row["id"]] = dict(row, images=json.loads(row["images"]),
+                                             continuation=True, series=bool(bullets))
+                if len(additions) >= initial + 3:
+                    break
+            if len(additions) >= initial + 3:
                 break
     if not additions:
         return hits
     combined = {}
     for hit in [*hits[:4], *additions.values(), *hits]:
         # Keep any existing guide spans, even when a later chunk ranked first.
-        combined[hit["id"]] = hit
+        if hit.get("guide") or hit["id"] not in combined:
+            combined[hit["id"]] = hit
     return list(combined.values())[:DEPTHS[depth].sources]
 
 
@@ -114,6 +143,8 @@ def ordered_steps(question, choices, hits):
                  and len(p.text) <= 300 and LEAD.search(p.text) and not p.text.endswith("?")]
         steps = [p for _, p, _ in items]
         context = heading + " " + " ".join(p.text for p in intro[-1:])
+        if intro:
+            context += " " + hit["text"][max(start, intro[-1].start - 160):intro[-1].start]
         heading_words = roots(context)
         body_words = roots(" ".join(p.text for p in steps))
         matched = terms & (heading_words | body_words)
