@@ -1,7 +1,9 @@
 """Regression checks for citation mistakes found during manual answer review."""
 import json
+from types import SimpleNamespace
 from unittest import TestCase
 
+from src.embeddings import Models
 from src.explain import (contextual, direct_excerpts, facts, paragraphs, request, supported,
                          verified_sentences)
 from src.passages import Evidence, candidates
@@ -14,6 +16,28 @@ def proof(text, source=1):
 
 
 class GroundingTests(TestCase):
+    def test_blank_generation_is_stopped_and_stream_closed(self):
+        closed = []
+        def stream(**kwargs):
+            try:
+                for part in ('{"sentences":[', " " * 70, "\n" * 60):
+                    yield SimpleNamespace(message=SimpleNamespace(content=part))
+                self.fail("The model continued after a whitespace loop.")
+            finally:
+                closed.append(True)
+        model = Models(SimpleNamespace(chat=stream))
+        with self.assertRaisesRegex(ValueError, "JSON content"):
+            model.chat_json(model="test")
+        self.assertEqual(closed, [True])
+
+    def test_missing_final_period_is_not_a_citation_failure(self):
+        ref = proof("A compass points towards magnetic north")
+        def answer(text):
+            return verified_sentences({"sentences": [{"text": text, "refs": [1]}]}, [ref], "detailed")
+        self.assertEqual(answer(ref.text)[0].summary, ref.text + ".")
+        self.assertEqual(answer(ref.text + "?"), [])
+        self.assertEqual(answer(ref.text + " at 80 mph"), [])
+
     def test_same_prompt_for_different_topics_with_no_built_in_walkthrough(self):
         systems = []
         for topic in ("Ethernet", "Photosynthesis"):
@@ -21,6 +45,7 @@ class GroundingTests(TestCase):
             messages, _ = request(f"What is {topic}?", "", records, "detailed")
             systems.append(messages[0]["content"])
             self.assertNotIn(topic, systems[-1])
+            self.assertIn("compact JSON", systems[-1])
             body = json.loads(messages[1]["content"])
             self.assertEqual([p["text"] for p in body["evidence"]], [p.text for p in records])
         self.assertEqual(systems[0], systems[1])

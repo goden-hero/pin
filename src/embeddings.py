@@ -52,12 +52,18 @@ class Models:
         if self.cancelled and self.cancelled():
             raise Cancelled()
         parts = []
+        whitespace = 0
         with closing(self.client.chat(stream=True, **kwargs)) as stream:
             for event in stream:
                 if self.cancelled and self.cancelled():
                     raise Cancelled()
                 if event.message.content:
-                    parts.append(event.message.content)
+                    piece = event.message.content
+                    whitespace = (whitespace + len(piece) if piece.isspace()
+                                  else len(piece) - len(piece.rstrip()))
+                    if whitespace > 128:
+                        raise ValueError("The model stopped producing JSON content.")
+                    parts.append(piece)
         return json.loads("".join(parts))
 
     def tags(self):
