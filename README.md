@@ -221,3 +221,13 @@ node tests/browser.test.js
 ```
 
 The Python tests use temporary files and an in-memory Ollama HTTP transport. The optional browser-script tests use Node.js 22 with a simulated DOM. The keyword evaluation checks the first four results of 12 Computer Networks questions. The offline audit verifies the indexed text against the note files, checks whether the answer model would see expected evidence for 20 questions, and checks the glossary, quick matches and OSI reader links. It also checks the order of the DNS and TCP steps and the supporting passages for unknown destinations and the Ethernet minimum frame size. These tests measure retrieval and citation integrity. Answer quality needs separate review with the running model. The hybrid evaluation requires local Ollama and a completed embedding pass.
+
+### Review generated answers
+
+The [50-question set](qa/questions.md) covers Ethernet, the physical layer, routing, transport and applications. Use it with your own indexed notes and a running local Ollama server. Each invocation asks every question afresh and writes a new, private JSONL file under `data/evaluation/`. The terminal shows the output path and progress. Add `--thinking` to enable search planning.
+
+```bash
+.env/bin/python -m qa.collect
+```
+
+Review the displayed answer, its cited text and any warnings together. A matching offset confirms that a citation points to that passage. Check separately that the passage supports the claim and that the answer addresses each part of the question. Keep the JSONL file local because it contains excerpts from your notes.
