@@ -188,7 +188,7 @@ function readerPassage() {
       root.contains(selection.anchorNode) && root.contains(selection.focusNode)) {
     const range = selection.getRangeAt(0);
     return {start: offsetInNote(range.startContainer, range.startOffset),
-      end: offsetInNote(range.endContainer, range.endOffset), text: selection.toString().trim()};
+      end: offsetInNote(range.endContainer, range.endOffset), text: selection.toString()};
   }
   if (currentMatch) {
     const {block, index, text} = currentMatch;
@@ -201,9 +201,9 @@ function readerPassage() {
 $("askPassage").onmousedown = event => event.preventDefault();
 $("askPassage").onclick = () => {
   const part = readerPassage();
-  if (!part || !part.text || !(part.end > part.start) || part.end - part.start > 1250) {
+  if (!part || !part.text.trim() || !(part.end > part.start)) {
     $("readerStatus").hidden = false;
-    $("readerStatus").textContent = "Select a short passage in the lecture body and try again.";
+    $("readerStatus").textContent = "Select text in the lecture body and try again.";
     return;
   }
   $("readerStatus").hidden = true;

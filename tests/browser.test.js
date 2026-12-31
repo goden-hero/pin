@@ -163,6 +163,12 @@ async function browser(storage, planner = "qwen3:4b", tab = new Map(), subjects 
         getRangeAt: () => ({startContainer: node, endContainer: node, startOffset: start, endOffset: end}),
         toString: () => block.textContent.slice(start, end)};
     },
+    selectRange(startBlock, start, endBlock, end, text) {
+      const startNode = {parentElement: startBlock}, endNode = {parentElement: endBlock};
+      selection = {rangeCount: 1, isCollapsed: false, anchorNode: startBlock, focusNode: endBlock,
+        getRangeAt: () => ({startContainer: startNode, endContainer: endNode,
+          startOffset: start, endOffset: end}), toString: () => text};
+    },
     open: () => el.history.children[0].children[0].onclick()};
 }
 
@@ -840,4 +846,23 @@ test("a manual reader selection takes priority and sends Unicode offsets without
   await el.composer.onsubmit({preventDefault() {}});
   assert.equal(requests.at(-1).anchor, "12/202/215");
   assert.ok(!JSON.stringify(requests.at(-1)).includes("Selected text"));
+});
+
+test("a long cross-block reader selection keeps canonical Unicode offsets and reaches the ask flow", async () => {
+  const {el, ask, lookups, selectRange, requests, replies} = await browser(new Map());
+  await ask([sources, proof]);
+  const opening = el.turns.all().find(n => n.className === "cite").click();
+  lookups[0].reply(proof.text);
+  await opening;
+  const line = el.lecture.querySelector("[data-pos]");
+  line.textContent = "😀 " + "long selection ".repeat(100);
+  const next = new Element("[data-pos]");
+  next.setAttribute("data-pos", "1600");
+  next.textContent = "end!";
+  el.lecture.querySelector("article").append(next);
+  selectRange(line, 3, next, 3, line.textContent.slice(3) + "\n\nend");
+  el.askPassage.onclick();
+  replies.push([sources, proof, {type: "done"}]);
+  await el.composer.onsubmit({preventDefault() {}});
+  assert.equal(requests.at(-1).anchor, "12/202/1603");
 });

@@ -23,6 +23,11 @@ class Lecture:
     start: int
     end: int
 
+    @property
+    def text(self):
+        """Canonical reader text, with the same separators used for page offsets."""
+        return "\n\n".join(page.text for page in self.pages if page.text)
+
 
 def read_lecture(db_path, key, start=0, end=None):
     # Never take a file name from the URL. Use the ordinal to resolve repeated passages.
@@ -34,10 +39,6 @@ def read_lecture(db_path, key, start=0, end=None):
         """, (key,)).fetchone()
     if row is None:
         raise StaleNote()
-    if end is None:
-        end = len(row["body"])
-    if not 0 <= start < end <= len(row["body"]):
-        raise ValueError("Invalid passage range.")
     path = Path(row["path"])
     if not path.is_file() or path.resolve() != path:
         raise StaleNote()
@@ -51,7 +52,29 @@ def read_lecture(db_path, key, start=0, end=None):
     passage = next(islice(chunk_sections(pages), row["ordinal"], None), None)
     if passage is None or passage.text != row["body"]:
         raise StaleNote()
-    return Lecture(note, row["subject"], pages, passage.start + start, passage.start + end)
+    if end is None:
+        end = len(passage.text)
+    if not isinstance(start, int) or not isinstance(end, int) or start < 0 or end <= start:
+        raise ValueError("Invalid passage range.")
+    absolute_start, absolute_end = passage.start + start, passage.start + end
+    if absolute_end > max(page.start + len(page.text) for page in pages if page.text):
+        raise ValueError("Invalid passage range.")
+    return Lecture(note, row["subject"], pages, absolute_start, absolute_end)
+
+
+def indexed_offsets(db, key, pages, text):
+    """Map actual chunk IDs to verified positions, including overlaps and repeats."""
+    rows = db.execute("""SELECT id,body FROM chunks
+        WHERE doc=(SELECT doc FROM chunks WHERE id=?) ORDER BY id""", (key,))
+    offsets = {}
+    for chunk in chunk_sections(pages):
+        row = next(rows, None)
+        if row is None or row["body"] != chunk.text or not text.startswith(chunk.text, chunk.start):
+            raise StaleNote("Note changed. Refresh the library and ask again.")
+        offsets[row["id"]] = chunk.start
+    if next(rows, None) is not None or key not in offsets:
+        raise StaleNote("Note changed. Refresh the library and ask again.")
+    return offsets
 
 
 def scan(db_path, key, page_index):

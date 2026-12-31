@@ -259,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
             self.notebook_request(lambda: notebook.listing(self.server.app.path, sources()))
         elif match := re.fullmatch(r"/api/notes/(pin-[0-9a-f]{32})", route):
             self.notebook_request(lambda: notebook.read(sources(), match[1]))
-        elif match := re.fullmatch(r"/read/(\d{1,15})(?:/(\d{1,5})/(\d{1,5}))?", route):
+        elif match := re.fullmatch(r"/read/(\d{1,15})(?:/(\d{1,10})/(\d{1,10}))?", route):
             key = int(match[1])
             try:
                 lecture = read_lecture(self.server.app.path, key, int(match[2] or 0),

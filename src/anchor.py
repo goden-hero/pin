@@ -2,10 +2,9 @@
 import json
 import re
 
-from .chunker import MAX_CHARS, chunk_sections
 from .database import connect, filters
 from .passages import Evidence, passage_ranges, table_header
-from .reader import StaleNote, read_lecture
+from .reader import StaleNote, indexed_offsets, read_lecture
 from .retrieve import HIT_FIELDS, query_terms
 
 STALE = "This passage changed. Refresh the library and open it again."
@@ -17,8 +16,8 @@ def resolve(path, address, scope):
     if not match:
         raise ValueError("Choose a passage in the reader.")
     key, start, end = map(int, match.groups())
-    if not 0 < end - start <= MAX_CHARS:
-        raise ValueError("Choose a shorter passage in the reader.")
+    if end <= start:
+        raise ValueError("Choose a passage in the reader.")
     where, args = filters(*scope)
     with connect(path) as db:
         db.execute("BEGIN")
@@ -28,22 +27,23 @@ def resolve(path, address, scope):
             raise ValueError("This passage has expired or is outside the current filters.")
         try:
             lecture = read_lecture(path, key)
+            text = lecture.text
+            offsets = indexed_offsets(db, key, lecture.pages, text)
         except StaleNote as exc:
             raise ValueError(STALE) from exc
-        for ordinal, chunk in enumerate(chunk_sections(lecture.pages)):
-            if chunk.start > start:
-                break
-            if end > chunk.start + len(chunk.text):
-                continue
-            row = db.execute(f"""SELECT {HIT_FIELDS} FROM chunks c JOIN documents d ON d.id=c.doc
-                        WHERE c.doc=? ORDER BY c.id LIMIT 1 OFFSET ?""", (doc[0], ordinal)).fetchone()
-            if not row or row["text"] != chunk.text:
-                raise ValueError(STALE)
-            a, b = start - chunk.start, end - chunk.start
-            if not any(c.isalnum() for c in chunk.text[a:b]):
-                break
-            return dict(row, images=json.loads(row["images"]), anchor=[a, b], highlight=[a, b])
-    raise ValueError("Select text within one indexed passage. Try a single sentence.")
+        if end > len(text) or not any(c.isalnum() for c in text[start:end]):
+            raise ValueError("Select text within the current lecture.")
+        # Preserve the chunk-relative convention for previous reader URLs.
+        # The end can be in a different chunk or on another page.
+        first = max(k for k, pos in offsets.items() if pos <= start)
+        last = max(k for k, pos in offsets.items() if pos < end)
+        row = db.execute(f"""SELECT {HIT_FIELDS} FROM chunks c JOIN documents d ON d.id=c.doc
+                             WHERE c.id=?""", (first,)).fetchone()
+        length = db.execute("SELECT length(body) FROM chunks WHERE id=?", (last,)).fetchone()[0]
+        origin = offsets[first]
+        anchor = [start - origin, end - origin]
+        return dict(row, text=text[origin:max(end, offsets[last] + length)],
+                    images=json.loads(row["images"]), anchor=anchor, highlight=anchor)
 
 
 def excerpt(hit, expand=True):
