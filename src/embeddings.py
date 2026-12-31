@@ -8,6 +8,8 @@ import httpx
 import numpy as np
 import ollama
 
+from .context import ContextOverflow
+
 EMBEDDING_MODEL = "nomic-embed-text"
 CHAT_MODEL = "llama3.1:8b"
 CHAT_MODELS = (CHAT_MODEL, "mistral:7b")
@@ -57,6 +59,10 @@ class Models:
             for event in stream:
                 if self.cancelled and self.cancelled():
                     raise Cancelled()
+                options = kwargs.get("options", {})
+                if (getattr(event, "prompt_eval_count", None) and options.get("num_ctx")
+                        and event.prompt_eval_count + options.get("num_predict", 0) > options["num_ctx"]):
+                    raise ContextOverflow("The source needs a smaller model input window.")
                 if event.message.content:
                     piece = event.message.content
                     whitespace = (whitespace + len(piece) if piece.isspace()
