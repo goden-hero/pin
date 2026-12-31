@@ -1,4 +1,4 @@
-"""Compose cited explanations or return exact quotes from the local notes."""
+"""Compose cited explanations or return exact quotes from the selected sources."""
 from dataclasses import replace
 import json
 import re
@@ -16,6 +16,18 @@ from .research import BRIEF, explanation, numbered_parts
 from .retrieve import defining_sentence, features, query_terms, shingles
 
 NO_EVIDENCE = "I couldn't find a relevant passage in the selected notes. Try another term or broaden the filters."
+
+
+def no_answer(hits, style, web=False):
+    if web and not hits:
+        return "Web search returned no usable snippets. Try a different question."
+    if hits and style == "simple":
+        return "I couldn't produce a simpler explanation supported by these sources."
+    if web:
+        return "I couldn't verify an answer from the web snippets. Check the source links below."
+    return NO_EVIDENCE
+
+
 SYSTEM = """Build a complete answer from the student's notes. Put the main answer IDs in "passages".
 Use only the supplied IDs. Select complete statements that make sense together in reading order.
 Start with a direct answer. Use multiple distinct lectures when they contribute relevant facts.
@@ -159,7 +171,7 @@ def selected_span(part, anchor):
     return bool(anchor and part.source == 1 and part.start < anchor[1] and part.end > anchor[0])
 
 
-def explain_batches(models, tag, question, previous, parts, depth, hits, excluded):
+def explain_batches(models, tag, question, previous, parts, depth, hits, excluded, *, simple=False, retry=False):
     """Read all windows, then synthesize from the original passages behind the drafts.
 
     Evidence IDs only exist within a call. Resolve them before merging results.
@@ -181,7 +193,8 @@ def explain_batches(models, tag, question, previous, parts, depth, hits, exclude
                 selection = hits[0]["text"][anchor[0]:anchor[1]]
             else:
                 selection = marked
-        return explain.request(question, previous, group, depth, selection)
+        return explain.request(question, previous, group, depth, selection, simple=simple, retry=retry,
+                               web=bool(hits[0].get("url")))
 
     def prompt(group):
         return build(group)[0]
@@ -277,33 +290,64 @@ def select_batches(models, tag, question, previous, choices, hits, depth):
     return []
 
 
+def copied_prose(prose):
+    """Detect a draft made entirely of quotations, including whitespace changes."""
+    def normalized(text):
+        return " ".join(text.casefold().split()).rstrip(".")
+
+    return all(any(normalized(item.summary) in normalized(p.text) for p in (item, *item.also))
+               for item in prose)
+
+
 def evidence_stream(models, question, hits, previous="", model="", depth="detailed", style="quotes"):
     """Select, check topic coverage and bind each displayed sentence to its source."""
     depth = answer_depth(question, depth)
     limits = DEPTHS[depth]
-    if hits and all(hit.get("lookup") for hit in hits):
+    simple = style == "simple"
+    if not simple and hits and all(hit.get("lookup") for hit in hits):
         for source, hit in enumerate(hits, 1):
             start, end = hit["highlight"]
             yield Evidence(source, start, end, hit["text"][start:end])
         return
     query = previous + " " + question if previous else question
     attached = hits and hits[0].get("anchor")
-    if attached and (style == "quotes" or explain.VERBATIM.search(question)):
+    web = hits and hits[0].get("url")
+    if attached and not simple and (style == "quotes" or explain.VERBATIM.search(question)):
         yield excerpt(hits[0], expand=False)
         return
-    if style == "explain" and not explain.VERBATIM.search(question):
+    if simple or (style == "explain" and not explain.VERBATIM.search(question)):
         # Work from the original spans. A supporting line may explain a term
         # using a pronoun, and never make a keyword-only shortlist.
-        parts = explain.prepare(query, candidates(hits), depth, hits)
+        # A web result is already a self-contained snippet. Keep its complete
+        # text and offsets, including things a lecture parser would skip.
+        parts = ([Evidence(n, 0, len(hit["text"]), hit["text"]) for n, hit in enumerate(hits, 1)]
+                 if web else explain.prepare(query, candidates(hits), depth, hits))
         if parts:
-            steps = [] if attached else explain.procedure(parts)
+            steps = [] if attached or web else explain.procedure(parts)
             excluded = set() if attached or steps else {
                 i for i, p in enumerate(parts, 1) if explain.other_subject(query, hits[p.source - 1], p)}
             try:
                 tag = models.chat_tag(models.tags(), model)
-                verified, omitted = explain_batches(models, tag, question, previous, parts, depth, hits, excluded)
-                prose = explain.paragraphs(verified, parts if hits[0].get("reading") else ())
-                if not attached and not steps and not excluded:
+                for retry in range(2 if simple else 1):
+                    verified, omitted = explain_batches(models, tag, question, previous, parts, depth, hits,
+                                                        excluded, simple=simple, retry=bool(retry))
+                    prose = explain.paragraphs(verified, parts if hits[0].get("reading") else ())
+                    if attached and not any(selected_span(p, attached)
+                                            for item in prose for p in (item, *item.also)):
+                        prose = []
+                    if steps and depth != "brief":
+                        # Each step must first appear in the order printed in the note.
+                        first = {}
+                        for index, item in enumerate(prose):
+                            for proof in (item, *item.also):
+                                first.setdefault((proof.source, proof.start, proof.end), index)
+                        positions = [first.get((p.source, p.start, p.end)) for p in steps]
+                        if None in positions or positions != sorted(positions):
+                            prose = []
+                    if not simple or (prose and not copied_prose(prose)):
+                        break
+                    prose = []
+                if not simple and not web and not attached and not steps and not excluded:
                     if direct := explain.explicit_answer(query, parts, prose, hits):
                         models.selection_warning = "Showing the example from your notes for this question."
                         yield direct
@@ -314,21 +358,8 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
                         models.selection_warning = "Showing the condition and its outcome together from your notes."
                         yield pair
                         return
-                if attached and not any(selected_span(p, attached)
-                                        for item in prose for p in (item, *item.also)):
-                    prose = []
-                if steps and depth != "brief":
-                    # Several steps can share a sentence, but their first
-                    # mentions must follow the sequence printed in the note.
-                    first = {}
-                    for index, item in enumerate(prose):
-                        for proof in (item, *item.also):
-                            first.setdefault((proof.source, proof.start, proof.end), index)
-                    positions = [first.get((p.source, p.start, p.end)) for p in steps]
-                    if None in positions or positions != sorted(positions):
-                        prose = []
                 if prose:
-                    extra = [] if attached or steps or excluded else explain.supporting_passages(
+                    extra = [] if simple or web or attached or steps or excluded else explain.supporting_passages(
                         query, parts, prose, hits, depth)
                     if extra:
                         models.selection_warning = "Additional details are quoted directly from your notes."
@@ -342,6 +373,9 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
                 reason = "The explanation could not be verified against the cited passages."
             except (OSError, httpx.HTTPError, ollama.ResponseError, ValueError, ModelError):
                 reason = "The answer model was unavailable or returned an incomplete response."
+            if simple or web:
+                models.selection_warning = reason
+                return
             if attached:
                 models.selection_warning = reason + " Showing the selected passage."
                 yield excerpt(hits[0])
@@ -375,6 +409,8 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
             models.selection_warning = reason + " Showing exact excerpts."
             yield from excerpts
             return
+        if simple:
+            return
     choices = selection_candidates(query, hits, depth)
     if not choices:
         return
@@ -400,7 +436,7 @@ def select_evidence(models, question, hits, previous="", model="", depth="detail
     return list(evidence_stream(models, question, hits, previous, model, depth))
 
 
-def answer(models, question, hits, previous="", model="", depth="detailed", style="quotes"):
+def answer(models, question, hits, previous="", model="", depth="detailed", style="quotes", *, web=False):
     found = False
     header = section = ""
     paragraph = 0
@@ -422,4 +458,4 @@ def answer(models, question, hits, previous="", model="", depth="detailed", styl
         header = part.header
         yield f"{part.summary or part.text} [{part.source}]\n\n"
     if not found:
-        yield NO_EVIDENCE
+        yield no_answer(hits, style, web)

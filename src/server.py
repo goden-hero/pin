@@ -17,15 +17,17 @@ import zlib
 import yaml
 
 from . import notebook
+from .ask import ask_options, previous_question
 from .database import BASE, connect, summary
 from .depth import answer_depth
 from .embeddings import Cancelled, ModelError
-from .generate import NO_EVIDENCE, evidence_stream, search_highlight
+from .generate import evidence_stream, no_answer, search_highlight
 from .glossary import glossary
 from .ingest import embed_pending, sources, sync
 from .reader import read_lecture, render, scan, StaleNote
 from .research import research
 from .retrieve import relevant_previous, search, suggest
+from .websearch import web_search
 
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/pin.svg": ("pin.svg", "image/svg+xml"), "/workspace.js": ("workspace.js", "text/javascript"),
@@ -142,18 +144,20 @@ class StudyApp:
         question = data.get("question", "").strip()
         if not question or len(question) > 1200:
             raise ValueError("Ask a question between 1 and 1,200 characters.")
-        previous = "" if data.get("anchor") else relevant_previous(question, data.get("previous", ""))
         scope = {key: data.get(key, "") for key in ("subject", "unit", "collection")}
         mode = data.get("mode", "ask")
-        generating = mode not in ("search", "exact")
-        depth = answer_depth(question, data.get("depth", "detailed"))
+        if mode not in ("ask", "search", "exact"):
+            raise ValueError("Choose Ask or Search.")
+        generating = mode == "ask"
         # Clients that predate multi-passage sentences understand exact spans only.
         anchor = data.get("anchor", "")
         if anchor and not generating:
             raise ValueError("Reader passages are available in Ask mode.")
-        style = data.get("style", "explain" if anchor else "quotes")
-        if style not in ("explain", "quotes"):
-            raise ValueError("Choose an explanation or exact quotes.")
+        web = False
+        if generating:
+            question, style, web = ask_options(question, data.get("style", ""), anchor=anchor)
+        previous = "" if web or anchor else relevant_previous(question, previous_question(data.get("previous", "")))
+        depth = answer_depth(question, data.get("depth", "detailed"))
         model = data.get("model", "")
         models = self.models.for_request(cancelled)
         if generating:
@@ -161,7 +165,11 @@ class StudyApp:
                 raise ModelError("Another question is being answered. Try again shortly.")
             self.index_ready.clear()
         try:
-            if generating:
+            if web:
+                if cancelled and cancelled():
+                    raise Cancelled()
+                batches = [web_search(question)]
+            elif generating:
                 batches = research(self.path, models, question, previous=previous, thinking=thinking,
                                    depth=depth, anchor=anchor, **scope)
             else:
@@ -170,6 +178,10 @@ class StudyApp:
             for result in batches:
                 if generating:
                     result["depth"] = depth
+                    if web:
+                        result["web"] = True
+                    if style == "simple":
+                        result["simple"] = True
                 result.pop("aliases", None)
                 for hit in result["hits"]:
                     if "highlight" not in hit:
@@ -182,7 +194,7 @@ class StudyApp:
                     emitted = True
                     yield {"type": "evidence", **asdict(item)}
                 if not emitted:
-                    yield {"type": "token", "text": NO_EVIDENCE}
+                    yield {"type": "token", "text": no_answer(result["hits"], style, web)}
             if getattr(models, "selection_warning", ""):
                 yield {"type": "warning", "text": models.selection_warning}
             yield {"type": "done"}
@@ -291,6 +303,8 @@ class Handler(BaseHTTPRequestHandler):
         if event["type"] == "sources":
             # Readers resolve the ID on the server. Keep filesystem paths and asset lists local.
             fields = ("id", "title", "subject", "unit", "collection", "location", "heading", "text", "highlight")
+            if event.get("web"):
+                fields += ("url",)
             event = {**event, "hits": [{k: hit[k] for k in fields} for hit in event["hits"]]}
         payload = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
         if encoder is not None:

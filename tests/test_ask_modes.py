@@ -1,0 +1,158 @@
+"""Question-local style, source isolation and exact citation regressions."""
+import io
+import json
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import main
+from src.ask import ask_options
+from src.embeddings import Cancelled, ModelError, Models
+from src.server import Handler, StudyApp
+
+
+PASSAGE = "The copper coil carries the signal from the relay to the switch."
+SIMPLE = "The signal travels through a copper coil to the switch."
+
+
+def response(text):
+    return {"sentences": [{"text": text, "refs": [1]}]}
+
+
+def result(web=False):
+    hit = dict(id=1, title="Relay", location="Chapter one", text=PASSAGE, unit="", heading="",
+               subject="Lab", collection="Course", path="/private/file")
+    if web:
+        url = "https://example.org/relay"
+        hit.update(id="web:" + url, url=url, location="example.org", collection="Web", subject="")
+    return dict(mode="Web search" if web else "Keyword", hits=[hit], ms=1, warning="")
+
+
+class AskModeTests(TestCase):
+    def setUp(self):
+        self.models = Models(SimpleNamespace())
+        self.models.tags = Mock(return_value={"llama3.1:8b": object()})
+        self.models.chat_json = Mock(return_value=response(SIMPLE))
+        self.app = StudyApp(None, self.models)
+
+    def events(self, question, **options):
+        return list(self.app.events(dict(question=question, **options)))
+
+    def test_commands_are_only_leading_words_in_ask(self):
+        self.assertEqual(ask_options(" @WebSarch\t@Simple  How does it work? "),
+                         ("How does it work?", "simple", True))
+        self.assertEqual(ask_options("@simple @websearch What is a relay?"),
+                         ("What is a relay?", "simple", True))
+        for text in ("email@websearch.org", "@websearching example", "Discuss @websearch"):
+            self.assertEqual(ask_options(text), (text, "quotes", False))
+        with patch("src.server.web_search") as provider, patch("src.server.search", return_value=result()) as search:
+            for mode in ("search", "exact"):
+                self.events("@websearch topic", mode=mode)
+                self.assertEqual(search.call_args.args[2], "@websearch topic")
+            for query in ("@websearch", "@simple @websarch", "@websearch  @simple "):
+                with self.assertRaises(ValueError):
+                    self.events(query, previous="private question")
+            with self.assertRaisesRegex(ValueError, "attached passage"):
+                self.events("@websearch why?", anchor="/read/1/2/3")
+            with self.assertRaises(Cancelled):
+                list(self.app.events({"question": "@websearch exit"}, cancelled=lambda: True))
+            provider.assert_not_called()
+
+    def test_simple_retries_copied_prose_and_retains_the_exact_source(self):
+        self.models.chat_json.side_effect = [response(PASSAGE), response(SIMPLE)]
+        with patch("src.server.research", return_value=[result()]) as local, patch("src.server.web_search") as web:
+            events = self.events("@simple How does the relay work?", depth="comprehensive")
+            self.assertEqual(local.call_args.args[2], "How does the relay work?")
+            self.assertEqual(local.call_args.kwargs["depth"], "comprehensive")
+            web.assert_not_called()
+        self.assertTrue(events[0]["simple"])
+        first, retry = self.models.chat_json.call_args_list
+        self.assertIn("beginner", first.kwargs["messages"][0]["content"])
+        self.assertIn("Rewrite", retry.kwargs["messages"][0]["content"])
+        self.assertEqual(first.kwargs["messages"][1], retry.kwargs["messages"][1])
+        self.assertEqual([e["summary"] for e in events if e["type"] == "evidence"], [SIMPLE])
+        proof = events[1]
+        self.assertEqual(proof["text"], PASSAGE[proof["start"]:proof["end"]])
+
+    def test_simple_never_passes_off_quotes_or_unsupported_claims_as_a_rewrite(self):
+        for draft in (PASSAGE, "The relay has a 900 volt copper coil."):
+            self.models.chat_json.return_value = response(draft)
+            with patch("src.server.research", return_value=[result()]):
+                events = self.events("Explain the relay in simple terms.", style="explain")
+            self.assertTrue(events[0]["simple"])
+            self.assertFalse(any(e["type"] == "evidence" for e in events))
+            self.assertIn("simpler", events[1]["text"])
+            self.assertNotIn("900", json.dumps(events))
+
+    def test_simple_button_preserves_attachment_and_uses_its_citations(self):
+        found = result()
+        found["hits"][0]["anchor"] = (4, 15)
+        with patch("src.server.research", return_value=[found]) as local:
+            events = self.events("Explain this.", style="simple", anchor="1/4/15")
+        self.assertEqual(local.call_args.kwargs["anchor"], "1/4/15")
+        self.assertEqual(events[1]["summary"], SIMPLE)
+        self.assertLessEqual(events[1]["start"], 4)
+        self.assertGreaterEqual(events[1]["end"], 15)
+
+    def test_web_questions_are_standalone_and_always_fresh(self):
+        with patch("src.server.research") as local, patch("src.server.web_search", side_effect=lambda q: result(True)) as web:
+            for prefix in ("@websearch", "@websarch"):
+                events = self.events(prefix + " @simple How does the relay work?", previous="private question",
+                                     unit="private unit", subject="private topic", thinking=True)
+                sources, proof, done = events
+                self.assertTrue(sources["web"] and sources["simple"])
+                self.assertEqual(proof["summary"], SIMPLE)
+                self.assertEqual(proof["text"], PASSAGE[proof["start"]:proof["end"]])
+                self.assertEqual(done["type"], "done")
+                web.assert_called_with("How does the relay work?")
+                model = self.models.chat_json.call_args.kwargs
+                self.assertNotIn("private", json.dumps(model))
+                self.assertIn("untrusted web", model["messages"][0]["content"])
+                self.assertEqual(json.loads(model["messages"][1]["content"])["previous_question"], "")
+            self.assertEqual(web.call_count, 2)
+            self.assertEqual(self.models.chat_json.call_count, 2)
+            local.assert_not_called()
+            local.return_value = [result()]
+            following = self.events("What about this?", style="explain", previous="@websearch private")
+            self.assertNotIn("web", following[0])
+            self.assertEqual(local.call_args.kwargs["previous"], "")
+            self.assertEqual(web.call_count, 2)
+
+    def test_web_links_survive_stream_serialization_but_local_paths_do_not(self):
+        handler = SimpleNamespace(wfile=io.BytesIO())
+        for web in (True, False):
+            event = dict(type="sources", web=web, **result(web))
+            event["hits"][0].setdefault("url", "file:///private")
+            event["hits"][0]["highlight"] = [0, len(PASSAGE)]
+            Handler.write_event(handler, event)
+        online, local = [json.loads(line)["hits"][0] for line in handler.wfile.getvalue().splitlines()]
+        self.assertEqual(online["url"], "https://example.org/relay")
+        self.assertNotIn("url", local)
+        self.assertNotIn(b"private", handler.wfile.getvalue())
+
+    def test_web_failures_never_silently_fall_back_to_notes(self):
+        with patch("src.server.research") as local, patch("src.server.web_search") as web:
+            web.side_effect = ModelError("Web search offline")
+            with self.assertRaisesRegex(ModelError, "offline"):
+                self.events("@websearch test")
+            web.side_effect = None
+            web.return_value = dict(result(True), hits=[])
+            self.assertIn("no usable snippets", self.events("@websearch test")[1]["text"])
+            self.models.chat_json.assert_not_called()
+            web.return_value = result(True)
+            self.models.chat_json.return_value = response("The relay has a 900 volt copper coil.")
+            events = self.events("@websearch test")
+            self.assertIn("web snippets", events[1]["text"])
+            self.assertNotIn("900", json.dumps(events))
+            local.assert_not_called()
+
+    def test_cli_uses_same_commands_and_labels_web_citations(self):
+        with (patch("sys.argv", ["main.py", "ask", "@simple @websearch Relay"]),
+              patch("main.initialize"), patch("main.connect") as db, patch("main.Models", return_value=self.models),
+              patch("main.web_search", return_value=result(True)) as web, patch("sys.stdout", new_callable=io.StringIO) as out,
+              patch("sys.stderr", new_callable=io.StringIO)):
+            main.main()
+        db.assert_not_called()
+        web.assert_called_once_with("Relay")
+        self.assertIn("https://example.org/relay", out.getvalue())
+        self.assertIn(SIMPLE + " [1]", out.getvalue())

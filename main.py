@@ -6,6 +6,7 @@ import sys
 
 import yaml
 
+from src.ask import ask_options
 from src.database import DB_PATH, connect, initialize, summary
 from src.depth import DEPTHS
 from src.embeddings import CHAT_MODELS, ModelError, Models
@@ -13,6 +14,7 @@ from src.generate import answer
 from src.ingest import embed_pending, sources, sync
 from src.research import research
 from src.retrieve import search
+from src.websearch import web_search
 
 
 def parser():
@@ -27,7 +29,8 @@ def parser():
     commands.add_parser("status", help="Show indexed subjects and local model availability")
     for name in ("ask", "search"):
         cmd = commands.add_parser(name, help="Get a cited answer" if name == "ask" else "Retrieve passages only")
-        cmd.add_argument("question")
+        cmd.add_argument("question", help=("Optional Ask prefixes: @simple, @websearch (sends the question "
+                                          "to Ollama web search)") if name == "ask" else "Words to search for")
         cmd.add_argument("-s", "--subject", default="")
         cmd.add_argument("-u", "--unit", default="")
         cmd.add_argument("-c", "--collection", default="")
@@ -73,30 +76,40 @@ def main():
             print()
         show_index()
     else:
-        with connect() as db:
-            empty = not db.execute("SELECT 1 FROM documents LIMIT 1").fetchone()
-        if empty:
-            sync(DB_PATH, sources())
+        web = False
+        if args.command == "ask":
+            question, style, web = ask_options(args.question, "quotes" if args.quotes else "explain")
+            models = models.for_request()
+        if not web:
+            with connect() as db:
+                empty = not db.execute("SELECT 1 FROM documents LIMIT 1").fetchone()
+            if empty:
+                sync(DB_PATH, sources())
         scope = dict(subject=args.subject, unit=args.unit, collection=args.collection,
                      use_vectors=not args.lexical)
-        if args.command == "ask":
-            models = models.for_request()
-            for found in research(DB_PATH, models, args.question, thinking=args.thinking, depth=args.depth, **scope):
+        if web:
+            found = web_search(question)
+        elif args.command == "ask":
+            for found in research(DB_PATH, models, question, thinking=args.thinking, depth=args.depth, **scope):
                 if found.get("planning"):
                     print(f"Planning follow-up searches with {found['planning']}…", file=sys.stderr)
         else:
             found = search(DB_PATH, models, args.question, limit=args.limit, **scope)
-        print(f"{found['mode']} search · {found['ms']} ms", file=sys.stderr)
+        label = found["mode"] if web else found["mode"] + " search"
+        print(f"{label} · {found['ms']} ms", file=sys.stderr)
         if found["warning"]:
             print(found["warning"], file=sys.stderr)
         for number, hit in enumerate(found["hits"], 1):
+            if web:
+                print(f"[{number}] {hit['location']}\n    {hit['url']}")
+                continue
             location = " · ".join(x for x in (hit["subject"], hit["original"], hit["location"]) if x)
             print(f"[{number}] {location}\n    {Path(hit['path']).as_uri()}")
             if args.command == "search":
                 print(hit["text"], "\n")
         if args.command == "ask":
-            for token in answer(models, args.question, found["hits"], model=args.model, depth=args.depth,
-                                style="quotes" if args.quotes else "explain"):
+            for token in answer(models, question, found["hits"], model=args.model, depth=args.depth,
+                                style=style, web=web):
                 print(token, end="", flush=True)
             print()
             if getattr(models, "selection_warning", ""):
