@@ -205,7 +205,9 @@ def request(question, previous, parts, depth, selection="", *, simple=False, ret
     elif not selection and parts and numbered_parts(parts[0].text, question):
         instruction += " Cover each named component in order with its function."
     elif any(p.section == "Variants" for p in parts):
-        instruction += " Explain the shared mechanism and how each named variant handles a failure."
+        instruction += (" First explain the common idea, then give each named variant a turn."
+                        " Describe what each one does differently in plain words before adding details."
+                        if simple else " Explain the shared mechanism and how each named variant handles a failure.")
     elif COMPARE.search(question):
         instruction += " Compare both subjects on the same points."
     elif overview_key(question) and len(parts) > 3:
@@ -698,9 +700,16 @@ def verified_sentences(payload, parts, depth, question="", *, excluded=()):
         # Once the answer has a grounded opening, later sentences can
         # explain it without repeating the student's search terms. Require
         # a fresh connection across each gap left by a rejected sentence.
-        if independent and independent[0] == accepted[0] and len(accepted) * 2 >= len(sentences):
+        if independent and len(accepted) * 2 >= len(sentences):
             kept, context = [], set()
             for run in runs:
+                # A repaired opener can be a fragment even when the next
+                # sentence introduces the topic on its own. Start there and
+                # retain the verified explanation that immediately follows.
+                if not kept:
+                    if independent[0] not in run:
+                        continue
+                    run = run[run.index(independent[0]):]
                 if run[0] in independent or len(stems(run[0].summary) & context) >= 2:
                     kept.extend(run)
                     context.update(stems(" ".join(item.summary for item in run)))

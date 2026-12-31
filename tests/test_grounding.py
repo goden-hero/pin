@@ -121,6 +121,20 @@ class GroundingTests(TestCase):
         result = verified_sentences(payload, parts, "detailed", "Explain the pump.")
         self.assertEqual([p.summary for p in result], lines)
 
+    def test_a_repaired_preamble_does_not_hide_the_following_explanation(self):
+        lines = ["The circuit uses a wire.",
+                 "A bell rings when a hammer strikes the metal bowl.",
+                 "The impact makes the bowl vibrate.",
+                 "The vibrations produce sound."]
+        parts = [proof(line, i) for i, line in enumerate(lines, 1)]
+        rows = [{"text": p.text, "refs": [p.source]} for p in parts]
+        # Removing an unsupported guarantee leaves a true statement about
+        # the circuit. The answer to the question begins one sentence later.
+        rows[0]["text"] = "The circuit uses a wire to ensure perfect operation."
+        result = verified_sentences({"sentences": rows}, parts, "detailed", "Explain the bell.")
+        self.assertEqual([p.summary for p in result], lines[1:])
+        self.assertEqual([p.source for p in result], [2, 3, 4])
+
     def test_a_list_cites_missing_items_only_within_its_own_section(self):
         parts = [replace(proof(line, i), section="Assembly") for i, line in enumerate([
             "Assembly requires three different materials including wood for the base.",
