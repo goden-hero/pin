@@ -59,10 +59,17 @@ class ContextTests(TestCase):
         with self.assertRaisesRegex(ValueError, "metadata"):
             list(batches([Evidence(1, 0, 1, "x", section="x" * 10000)], messages, 500, 100))
 
-    def test_oversized_table_header_drops_only_redundant_metadata(self):
-        part = Evidence(1, 900, 923, "| a value | another |  ", "|" + "heading " * 2000 + "|")
-        groups = self.check_batches([part])
-        self.assertEqual(groups[0][0].header, "")
+    def test_oversized_table_header_has_its_own_verified_source_range(self):
+        header = "|" + "heading " * 2000 + "|"
+        row = "| a value | another |"
+        text = header + "\n|---|---|\n" + row
+        part = Evidence(1, len(text) - len(row), len(text), row, header)
+        groups = batches([part], messages, 1300, 200, sources=[{"text": text}])
+        pieces = [p for group in groups for p in group]
+        self.assertEqual("".join(p.text for p in pieces), header + row)
+        for p in pieces:
+            self.assertEqual(p.text, text[p.start:p.end])
+            self.assertEqual(p.header, "")
 
     def test_long_input_probes_are_bounded(self):
         text = "unknownDenseCharacters" * 10000

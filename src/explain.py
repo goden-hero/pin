@@ -469,12 +469,15 @@ def precise_citation(item):
     """If one complete source sentence supports the same claim, highlight just that sentence."""
     if item.header or item.also or not item.summary:
         return item
+    # A paraphrase may pass the overlap check without every word. Never
+    # narrow away source terms that contributed to the original claim.
+    required = stems(item.summary) & stems(item.text)
     options = []
     for a, b in spans(item.text):
         if a == 0 and b == len(item.text):
             return item
         candidate = replace(item, start=item.start + a, end=item.start + b, text=item.text[a:b])
-        if supported(item.summary, [candidate]):
+        if required <= stems(candidate.text) and supported(item.summary, [candidate]):
             options.append(candidate)
     # Keep the full paragraph when different statements could be the source.
     return options[0] if len(options) == 1 else item
@@ -611,7 +614,18 @@ def verified_sentences(payload, parts, depth, question="", *, excluded=()):
                 if not tail or not supported(tail[1], evidence):
                     continue
                 text = tail[1][:1].upper() + tail[1][1:]
+        # A neighboring paragraph of the same named section may contain
+        # the complete statement while the cited one supplies only part.
+        # Prefer that exact source only after both pass the grounding checks.
         words = stems(text)
+        if (len(evidence) == 1 and len(cited) == 1 and cited[0].section
+                and not words <= stems(evidence[0].text)):
+            complete = next((p for n, p in enumerate(parts, 1)
+                             if n not in excluded and p.source == cited[0].source
+                             and p.section == cited[0].section and words <= stems(p.text)
+                             and supported(text, [p])), None)
+            if complete:
+                evidence = [replace(complete, section="")]
         # Free space for the actual list items by dropping redundant
         # references. Every remaining set must still pass the normal checks.
         listing = "," in text and " and " in text

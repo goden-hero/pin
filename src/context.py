@@ -36,13 +36,13 @@ def estimate(messages):
     return tokens
 
 
-def batches(parts, build, num_ctx, num_predict):
+def batches(parts, build, num_ctx, num_predict, *, sources=()):
     """Yield evidence lists whose fully built messages fit the input budget.
 
     Oversize text is split at paragraph, sentence, line or word boundaries,
     falling back to Unicode code points. Every character and source offset is
-    retained. A table header too large even for a one-character row loses its
-    redundant metadata copy; callers must also supply source headers as text.
+    retained. If a table header and row cannot share a window, emit the
+    header separately using its verified position in the original source.
     Other fixed metadata that cannot fit raises ValueError rather than silently
     removing context. An empty input yields one empty batch.
     """
@@ -53,76 +53,96 @@ def batches(parts, build, num_ctx, num_predict):
     def fits(items):
         return estimate(build(items)) <= budget
 
-    group = []
-    emitted = False
-    for original in parts:
-        part = original
+    # Probe runs of complete evidence first. Rendering the entire prompt for
+    # every row of a long table is needlessly quadratic within each window.
+    items = list(parts)
+    if not items:
+        yield []
+        return
+    index = 0
+    headers = set()
+    while index < len(items):
+        high = index
+        total = 0
+        while high < len(items) and total + len(items[high].text) <= budget * 3:
+            total += len(items[high].text)
+            high += 1
+        low = index
+        if high > index and fits(items[index:high]):
+            low = high
+        while low < high:
+            mid = (low + high + 1) // 2
+            if fits(items[index:mid]):
+                low = mid
+            else:
+                high = mid - 1
+        if low > index:
+            yield items[index:low]
+            index = low
+            continue
+
+        # Only an individual passage that cannot fit by itself is divided.
+        part = items[index]
         offset = 0
         while offset < len(part.text) or not part.text:
             remaining = len(part.text) - offset
-            # A bounded probe prevents repeated rendering of a long remaining
-            # tail. Further fragments can share the same batch when they fit.
-            size = min(remaining, max(1, budget * 3))
 
             def fragment(length):
-                if offset == 0 and length == len(part.text):
-                    return part
                 return replace(part, start=part.start + offset,
                                end=part.start + offset + length,
                                text=part.text[offset:offset + length])
 
-            candidate = fragment(size)
-            if fits(group + [candidate]):
-                length = size
-            elif group:
-                yield group
-                emitted = True
-                group = []
-                continue
-            else:
-                if not fits([fragment(min(1, remaining))]):
-                    if part.header:
-                        part = replace(part, header="")
-                        continue
-                    raise ValueError("Evidence metadata exceeds the model context budget.")
-                low, high = 1, size
-                while low < high:
-                    middle = (low + high + 1) // 2
-                    if fits([fragment(middle)]):
-                        low = middle
-                    else:
-                        high = middle - 1
-                length = low
+            if not fits([fragment(min(1, remaining))]):
+                if part.header and sources:
+                    text = sources[part.source - 1]["text"]
+                    pos = text.rfind(part.header, 0, part.start)
+                    if pos < 0:
+                        raise ValueError("Cannot locate table header in this source.")
+                    key = part.source, pos
+                    if key not in headers:
+                        header = replace(part, start=pos, end=pos + len(part.header),
+                                         text=part.header, header="")
+                        yield from batches([header], build, num_ctx, num_predict)
+                        headers.add(key)
+                    part = replace(part, header="")
+                    continue
+                raise ValueError("Evidence metadata exceeds the model context budget.")
+            low, high = min(1, remaining), min(remaining, budget * 3)
+            while low < high:
+                middle = (low + high + 1) // 2
+                if fits([fragment(middle)]):
+                    low = middle
+                else:
+                    high = middle - 1
+            length = low
             if length < remaining:
-                # Search only the bounded prefix, retaining boundary whitespace
-                # in the preceding fragment so reconstruction is exact.
                 prefix = part.text[offset:offset + length]
                 boundary = next((m.end() for m in reversed(list(_BREAKS.finditer(prefix)))
                                  if m.end() >= length // 2), 0)
                 if boundary:
                     length = boundary
-            group.append(fragment(length))
+            yield [fragment(length)]
             offset += length
             if not part.text:
                 break
-    if group or not emitted:
-        yield group
+        index += 1
 
 
 class ContextOverflow(ValueError):
     """The runtime tokenizer consumed the space reserved for the response."""
 
 
-def run_batches(parts, build, invoke, num_ctx, num_predict):
+def run_batches(parts, build, invoke, num_ctx, num_predict, *, sources=()):
     """Retry a tokenizer underestimate in smaller windows, without losing a tail."""
     fixed = estimate(build([]))
-    for group in batches(parts, build, num_ctx, num_predict):
+    for group in batches(parts, build, num_ctx, num_predict, sources=sources):
         try:
             result = invoke(group)
         except ContextOverflow:
             budget = estimate(build(group)) - fixed
             if budget <= 1:
                 raise
-            yield from run_batches(group, build, invoke, fixed + budget // 2 + num_predict, num_predict)
+            yield from run_batches(group, build, invoke, fixed + budget // 2 + num_predict,
+                                   num_predict, sources=sources)
         else:
             yield group, result

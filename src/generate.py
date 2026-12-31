@@ -198,7 +198,7 @@ def explain_batches(models, tag, question, previous, parts, depth, hits, exclude
         drafts, proofs = [], {}
         omitted = False
         used = 0
-        for group, payload in run_batches(parts, prompt, ask, ANSWER_CONTEXT, predict):
+        for group, payload in run_batches(parts, prompt, ask, ANSWER_CONTEXT, predict, sources=hits):
             invalid = {i for i, p in enumerate(group, 1) if p in blocked or
                        (blocked and explain.other_subject(query, hits[p.source - 1], p))}
             verified = explain.verified_sentences(payload, group, depth, query, excluded=invalid)
@@ -268,7 +268,7 @@ def select_batches(models, tag, question, previous, choices, hits, depth):
     pool = choices
     while pool:
         winners, count = [], 0
-        for group, picked in run_batches(pool, lambda g: build(g)[0], ask, ANSWER_CONTEXT, 192):
+        for group, picked in run_batches(pool, lambda g: build(g)[0], ask, ANSWER_CONTEXT, 192, sources=hits):
             count += 1
             winners.extend(picked)
         if count == 1 or sum(len(p.text) for p in winners) >= sum(len(p.text) for p in pool):

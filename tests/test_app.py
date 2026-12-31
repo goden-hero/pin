@@ -1239,6 +1239,19 @@ class StudyTests(unittest.TestCase):
             Handler(request, ("127.0.0.1", 1), server)
         return output.getvalue().split(b"\r\n\r\n", 1)
 
+    def test_reader_http_accepts_deep_unicode_ranges_in_the_same_document(self):
+        prefix = "😀 First light. " + "An observation. " * 6300
+        last = "The final measurement is stable."
+        self.a.write_text(prefix + last)
+        sync(self.db, self.subjects)
+        opener = self.find("First light", use_vectors=False)["hits"][0]
+        start = len(prefix)
+        self.assertGreater(start, 99999)
+        path = f"/read/{opener['id']}/{start}/{start + len(last)}"
+        headers, body = self.http(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:8765\r\n\r\n".encode())
+        self.assertIn(b"200 OK", headers)
+        self.assertIn(f'<mark id="evidence">{last}</mark>', body.decode())
+
     def test_study_endpoints_validate_and_limit_response_fields(self):
         self.a.write_text("---\nunit: 3\n---\nOpen Shortest Path First (OSPF) is used for routing.")
         sync(self.db, self.subjects)

@@ -174,4 +174,9 @@ def reading(hits, depth):
                 lo = a + pos + ranges[0][0]
                 hi = a + pos + ranges[-1][1]
                 parts.append(Evidence(source, lo, hi, body[lo:hi], section=label))
-    return list(dict.fromkeys(parts))
+    # Merging ranges from one book can interleave definitions with
+    # descriptions from a second source. Keep the material for each name together.
+    grouped = {}
+    for part in dict.fromkeys(parts):
+        grouped.setdefault(part.section, []).append(part)
+    return [part for group in grouped.values() for part in group]

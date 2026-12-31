@@ -130,7 +130,10 @@ def candidates(hits):
             value = text[start:end]
             header = table_header(text, start, value)
             identity = (header.casefold(), key)
-            section = guide.get((start, end), "")
+            # Expanding a chunk can restore a bullet, step number or the
+            # start of a sentence. Keep the guide on its containing passage.
+            section = guide.get((start, end)) or next(
+                (title for (a, b), title in guide.items() if start <= a and b <= end), "")
             if identity in choices and not section:
                 continue
             choices[identity] = Evidence(number, start, end, value, header, section)
