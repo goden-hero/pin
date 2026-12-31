@@ -62,12 +62,12 @@ def spans(text):
                 if any(c.isalnum() for c in row[0]):
                     yield start + row.start(), start + row.end()
             continue
-        numbered = list(re.finditer(r"(?im)^(?:step [1-9]\b|[1-9][.)](?!\d))", value))
-        if numbered and numbered[0].start() == 0 and (len(numbered) > 1 or len(value) <= 300):
+        numbered = list(re.finditer(r"(?im)^(?:step [1-9]\d*\b|[1-9]\d*[.)](?!\d))", value))
+        if numbered and numbered[0].start() == 0:
             # A compact numbered list should keep one reader link per step.
             ends = [m.start() for m in numbered[1:]] + [len(value)]
             for item, end in zip(numbered, ends):
-                yield start + item.start(), start + len(value[:end].rstrip())
+                yield start + item.start(), start + item.start() + len(value[item.start():end].rstrip())
             continue
         heading = re.match(r"^#{1,6}[ \t]+([^\n]+)(?:\n|$)", value)
         if heading:
@@ -78,12 +78,12 @@ def spans(text):
             value = value[skip:]
         if not value:
             continue
-        if len(value) <= 600 and re.search(r":\n+(?:[-•*] )", value):
+        if re.search(r":\n+(?:[-•*] )", value) and not re.search(r"[.!?] [A-Z]", value):
             # A list is often meaningless without the sentence naming what it enumerates.
             yield start, start + len(value)
             continue
         # Long PDF lists can include a whole page of prose. Keep the lead-in
-        # with its first item and split on sentences so it fits the prompt.
+        # with its first item and link full sentences independently.
         # Do not split addresses or decimal numbers at their periods.
         begin = 0
         for stop in re.finditer(r'(?<=[.!?])\s+(?=[A-Z0-9])|\n(?=[-|•])', value):
@@ -114,7 +114,7 @@ def passage_ranges(text):
                 and not re.search(r"\b(is|are|means|uses)\b", key)):
             continue
         if (value.count("\n") > 5 and len(key.split()) < 4 * value.count("\n")
-                and not re.search(r"(?m)^(?:def |class |    \w+\s*=)", value)):
+                and not re.search(r"(?m)^(?:[-•*] |def |class |    \w+\s*=)", value)):
             continue
         ranges.append((start, end, key))
     return tuple(ranges)

@@ -916,7 +916,7 @@ class StudyTests(unittest.TestCase):
         prompt = messages("How does routing work?", hits)[1]["content"]
         records = json.loads(prompt)["notes"]
         self.assertEqual(len(records), 12)
-        self.assertTrue(all(len(record["passages"]) < 41 for record in records))
+        self.assertTrue(all(len(record["passages"]) == 41 for record in records))
         self.assertEqual(prompt.count("Routing uses a forwarding table"), 12)
 
     def test_offline_search_and_model_fallback(self):

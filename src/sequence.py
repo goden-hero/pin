@@ -4,10 +4,9 @@ import json
 import re
 
 from .database import connect, filters
-from .depth import DEPTHS
 from .retrieve import COMPARE, HIT_FIELDS, QUIZ, query_terms
 
-STEP = re.compile(r"^(?:[-*•]\s*)?(?:step\s+([1-9])\b|([1-9])[.)](?!\d))", re.I)
+STEP = re.compile(r"^(?:[-*•]\s*)?(?:step\s+([1-9]\d*)\b|([1-9]\d*)[.)](?!\d))", re.I)
 HEADING = re.compile(r"^#{1,6}\s+(.+)", re.M)
 PROCESS = re.compile(r"\b(?:how|steps?|stages?|process|procedure|handshake|handshaking|"
                      r"sequence|walk me through|what happens|explain)\b", re.I)
@@ -53,34 +52,27 @@ def continuations(path, question, hits, depth, scope):
                     break
             if introductions:
                 break
-        initial = len(additions)
         for hit in [*introductions, *hits]:
             if hit.get("guide") or QUIZ.search(hit["title"]):
                 continue
-            tail = hit["text"][-350:]
-            lead = LEAD.search(tail)
-            bullets = re.search(r"\bsteps\b[^:]{0,25}:\s*[*•-] \w", tail, re.I)
-            if not (lead or hit in hits[:3]):
+            body = hit["text"]
+            lead = LEAD.search(body)
+            bullets = re.search(r"\bsteps\b[^:]*:\s*[*•-] \w", body, re.I)
+            if not lead:
                 continue
-            # Chunk ids are global. A simple +1 can silently cross a file boundary.
+            if bullets:
+                additions[hit["id"]] = dict(hit, series=True)
+            # The section reader handles ordinary chunk boundaries. Follow
+            # numbered steps on the next pages even without a shared heading.
             rows = db.execute(f"""SELECT {HIT_FIELDS} FROM chunks c JOIN documents d ON d.id=c.doc
-                WHERE c.doc=(SELECT doc FROM chunks WHERE id=?) AND c.id>? ORDER BY c.id LIMIT 3""",
+                WHERE c.doc=(SELECT doc FROM chunks WHERE id=?) AND c.id>? ORDER BY c.id""",
                               (hit["id"], hit["id"]))
-            for distance, row in enumerate(rows, 1):
-                body = row["text"]
-                # Textbook chunks overlap. Keep a continuation that explains
-                # the same terms, but never cross a lecture or unit boundary.
-                overlap = distance == 1 and body[:60] in tail and len(body) > 60
-                shared = {w.rstrip("s") for w in words} & {w.rstrip("s") for w in re.findall(r"\w+", body.lower())}
-                numbered = lead and any(STEP.match(line) for line in body.splitlines())
-                if not (numbered or (bullets and shared) or (overlap and len(shared) >= 2)):
+            for row in rows:
+                lines = row["text"].splitlines()
+                if not any(STEP.match(line) or (bullets and re.match(r"[*•-] \w", line)) for line in lines):
                     break
                 additions[row["id"]] = dict(row, images=json.loads(row["images"]),
                                              continuation=True, series=bool(bullets))
-                if len(additions) >= initial + 3:
-                    break
-            if len(additions) >= initial + 3:
-                break
     if not additions:
         return hits
     combined = {}
@@ -88,7 +80,7 @@ def continuations(path, question, hits, depth, scope):
         # Keep any existing guide spans, even when a later chunk ranked first.
         if hit.get("guide") or hit["id"] not in combined:
             combined[hit["id"]] = hit
-    return list(combined.values())[:DEPTHS[depth].sources]
+    return list(combined.values())
 
 
 def local_heading(hit, pos):
@@ -119,7 +111,7 @@ def ordered_steps(question, choices, hits):
     groups = defaultdict(list)
     for part in choices:
         match = STEP.match(part.text)
-        if not match or len(part.text) > 480 or "?" in part.text or part.header:
+        if not match or "?" in part.text or part.header:
             continue
         if not match[1] and (not part.text.endswith((".", "!", ";")) or
                              re.search(r"\b(?:or|and|following)\s*[.;]?$", part.text, re.I)):
@@ -140,11 +132,11 @@ def ordered_steps(question, choices, hits):
         _, first, start = items[0]
         hit = hits[first.source - 1]
         intro = [p for p in choices if p.source == first.source and start <= p.start < first.start
-                 and len(p.text) <= 300 and LEAD.search(p.text) and not p.text.endswith("?")]
+                 and LEAD.search(p.text) and not p.text.endswith("?")]
         steps = [p for _, p, _ in items]
         context = heading + " " + " ".join(p.text for p in intro[-1:])
         if intro:
-            context += " " + hit["text"][max(start, intro[-1].start - 160):intro[-1].start]
+            context += " " + hit["text"][start:intro[-1].start]
         heading_words = roots(context)
         body_words = roots(" ".join(p.text for p in steps))
         matched = terms & (heading_words | body_words)

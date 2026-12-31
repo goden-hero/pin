@@ -59,10 +59,23 @@ def excerpt(hit, expand=True):
 
 
 def anchored_query(question, hit):
-    # Short technical terms are easy to lose in a generic “why is this needed?”.
     a, b = hit["anchor"]
-    terms = query_terms(hit["text"][a:b] + " " + excerpt(hit).text)
-    return (" ".join(terms[:12]) + " " + question).strip()[:1200]
+    # The search string is only a retrieval hint. Preserve the question and
+    # draw vocabulary from both ends of the selection. The complete source
+    # reaches the reader and the model separately via its verified offsets.
+    words = hit["text"][a:b].split()
+    # Stay within the query interface even for a book-length selection.
+    hints = []
+    remaining = 1200 - len(question)
+    for first, last in zip(words, reversed(words)):
+        if remaining <= 0:
+            break
+        hints.extend((first, last))
+        remaining -= len(first) + len(last) + 2
+    terms = query_terms(" ".join(hints))
+    if len(terms) <= 1:
+        terms = list(dict.fromkeys(terms + query_terms(excerpt(hit).text)))
+    return (question + " " + " ".join(terms)).strip()[:1200]
 
 
 def prioritize(hits, anchor, count):

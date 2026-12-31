@@ -15,6 +15,7 @@ from .embeddings import ModelError
 from .glossary import glossary_entries, lookup_term
 from .passages import Evidence
 from .sequence import continuations
+from .sources import expand_sources
 from .variants import expand_variants
 from .retrieve import COMPARE, HIT_FIELDS, TOKEN, keywords, search, shingles
 
@@ -190,6 +191,7 @@ def research(path, models, question, *, previous="", subject="", unit="", collec
     if tag:
         start = perf_counter()
         initial = hits if target else cover(path, query, hits, [], scope, depth)
+        initial = expand_sources(path, initial, query)
         result["ms"] += round((perf_counter() - start) * 1000)
         yield {**result, "hits": initial, "planning": tag}
         try:
@@ -203,7 +205,8 @@ def research(path, models, question, *, previous="", subject="", unit="", collec
     # Keep both the initial ranking and sections discovered by the planner.
     pool = {hit["id"]: hit for hit in (*hits, *expanded)}
     variants = [] if target else expand_variants(path, query, pool.values(), scope, depth)
-    result["hits"] = variants or prioritize(continuations(path, query, expanded, depth, scope), target,
-                                             DEPTHS[depth].sources)
+    matches = variants or prioritize(continuations(path, query, expanded, depth, scope), target,
+                                      DEPTHS[depth].sources)
+    result["hits"] = expand_sources(path, matches, query)
     result["ms"] += round((perf_counter() - start) * 1000)
     yield result

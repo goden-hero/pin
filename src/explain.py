@@ -1,16 +1,15 @@
-"""Build a short, cited explanation from the retrieved passages."""
+"""Build a cited explanation from the retrieved passages."""
 from dataclasses import replace
 import json
 import re
 
 from .anchor import anchored_query, excerpt
 from .coverage import overview_key
-from .depth import DEPTHS
-from .passages import Evidence, passage_ranges
-from .sequence import STEP, local_heading, ordered_steps
+from .passages import Evidence, passage_ranges, spans
+from .sequence import STEP, ordered_steps
 from .variants import LABEL, reading
 from .research import explanation, numbered_parts
-from .retrieve import COMPARE, defining_sentence, features, query_terms, shingles
+from .retrieve import COMPARE, features, query_terms
 
 
 INSTRUCTIONS = """Answer the student's question using only the numbered evidence. Write a connected explanation in your own words. Start with the answer and explain why or how it works. Cover each requested part once. Stop when complete.
@@ -18,9 +17,9 @@ Keep technical terms, actors, conditions, quantities and units faithful to the c
 Return only compact JSON with a "sentences" array. Each item has "text" (one complete sentence ending in punctuation) and "refs" (one to three evidence IDs supporting that sentence)."""
 
 LENGTH = {
-    "brief": (3, 9, "Keep the answer brief."),
-    "detailed": (8, 18, "Prefer a few short sentences. Use more only to cover all steps or components."),
-    "comprehensive": (13, 30, "Include relevant details, limits and a supported example when available."),
+    "brief": (3, "Keep the answer brief."),
+    "detailed": (8, "Develop the explanation with the relevant steps, causes and consequences."),
+    "comprehensive": (13, "Include relevant details, limits and a supported example when available."),
 }
 VERBATIM = re.compile(r"\b(?:verbatim|word for word|exact (?:words|wording|quotes?|passages?)|"
                       r"quote directly|as written|in (?:a )?table|tabular form|quotes only)\b", re.I)
@@ -71,28 +70,19 @@ def focused(question, choices, depth, hits):
     """Start with the actual selection, then nearby context and complementary sources."""
     selected = excerpt(hits[0])
     query = anchored_query(question, hits[0])
-    budget = DEPTHS[depth].bytes - len(selected.text.encode()) - 32
-    local = [p for p in choices if p.source == 1 and (p.end <= selected.start or p.start >= selected.end)]
-    nearby = sorted(local, key=lambda p: min(abs(p.end - selected.start), abs(p.start - selected.end)))[:2]
-    related = [p for p in choices if p.source > 1]
-    # Rank other notes with the selected passage's terms. The user’s original
-    # question remains separate from the retrieved notes in the prompt.
+    # Keep the entire chosen range, but let a sentence inside a long
+    # selection have its own citation. Preserve headings and intervening text.
+    boundaries = [a for a, _ in spans(selected.text)]
+    cuts = [0, *boundaries[1:], len(selected.text)]
+    result = [Evidence(1, selected.start + a, selected.start + b, selected.text[a:b],
+                       header=selected.header) for a, b in zip(cuts, cuts[1:])]
     terms = stems(query)
-    ranked = prepare(query, related, depth, hits, attached=False)
-    ranked = [p for p in ranked if len(stems(p.text) & terms) >= min(2, len(terms))]
-    ranked.sort(key=lambda p: -len(stems(p.text) & terms))
-    result = [selected]
-    seen = [shingles(selected.text)]
-    for part in [*sorted(nearby, key=lambda p: p.start), *ranked]:
-        grams = shingles(part.text)
-        cost = len(part.text.encode()) + 32
-        if cost > budget or any(len(grams & g) > .65 * min(len(grams), len(g)) for g in seen):
-            continue
-        result.append(part)
-        seen.append(grams)
-        budget -= cost
-        if len(result) >= {"brief": 4, "detailed": 8, "comprehensive": 14}[depth]:
-            break
+    for p in choices:
+        if p.source == 1:
+            if p.end <= selected.start or p.start >= selected.end:
+                result.append(p)
+        elif len(stems(p.text) & terms) >= min(2, len(terms)):
+            result.append(p)
     return result
 
 
@@ -105,7 +95,7 @@ def contextual(part, hit):
         return part
     lead = re.split(r"\n\n|(?<=[.!?])\s+", before)[-1]
     start = len(before) - len(lead)
-    if not 3 <= len(lead.split()) <= 32 or part.end - start > 600:
+    if len(lead.split()) < 3:
         return part
     return replace(part, start=start, text=hit["text"][start:part.end])
 
@@ -127,7 +117,7 @@ def named_steps(choices, hits, terms):
                 and re.search(r"\b(?:first|this is done|once|when|finally)\b", p.text, re.I))):
             result.append(p)
     # Add the requested result or definition without mixing in another example.
-    definitions = [p for p in choices if p not in group and len(p.text) <= 350
+    definitions = [p for p in choices if p not in group
                    and len(stems(p.text) & terms) >= 2
                    and re.match(r"^(?:Definition: |[A-Z]{2,8} (?:is |allows |provides |automatically ))", p.text)]
     if definitions:
@@ -140,8 +130,7 @@ def prepare(question, choices, depth, hits=None, *, attached=True):
     if attached and hits and hits[0].get("anchor"):
         return focused(question, choices, depth, hits)
     if hits and hits[0].get("reading"):
-        return reading(hits, depth)[:LENGTH[depth][1]]
-    limit = LENGTH[depth][1]
+        return reading(hits, depth)
     terms = set(query_terms(question))
     roots = stems(" ".join(terms))
     reserved = [p for p in choices if p.section]
@@ -164,144 +153,34 @@ def prepare(question, choices, depth, hits=None, *, attached=True):
                 if reason:
                     bounds[index] = replace(bound, start=reason.start, text=text[reason.start:bound.end])
                     context.remove(reason)
-        return bounds + context[:2] + causes[:2]
+        return bounds + context + causes
     if ordered := sequence(question, choices, depth):
         return ordered
     if hits and (series := named_steps(choices, hits, roots)):
-        if sum(len(p.text.encode()) + 32 for p in series) <= DEPTHS[depth].bytes:
-            return series
+        return series
     steps = ordered_steps(question, choices, hits)
-    main = {p.source for p in reserved}
-    frame = overview_key(question) == "ethernet"
-    budget = DEPTHS[depth].bytes
-    direct = defining_sentence(question)
-    compare = COMPARE.search(question)
-    ranked = []
+    # Numbered steps and overview guides establish reading order. Do not
+    # discard a continuation because it scores below a fixed prompt cutoff.
     ordered = [p for p in steps if STEP.match(p.text)]
-    step_sources = {p.source for p in steps}
-    step_terms = stems(" ".join(p.text for p in ordered)) - roots
-    enumeration = re.search(r"\b(?:each|every|all|parts|fields)\b", question, re.I)
-    quantity = re.search(r"\b(?:how (?:big|large|many|much|long)|length|size|maximum|minimum)\b", question, re.I)
-    neighbors = set()
-    if hits:
-        for i, part in enumerate(choices):
-            if not i or choices[i-1].source != part.source:
-                continue
-            prev = choices[i-1]
-            between = hits[part.source - 1]["text"][prev.end:part.start]
-            if between.strip() or len(between) > 6:
-                continue
-            # Keep a consequence with its condition, including the sentence
-            # that only says "It therefore ..." and never names the topic.
-            if re.match(r"^(?:it |this |they |the .{1,24} )?(?:therefore|thus|then|as a result|"
-                        r"consequently|in this case|for this reason|is called)\b", part.text, re.I):
-                if len(roots & stems(prev.text + " " + part.text)) >= min(2, len(roots)):
-                    neighbors.update((prev, part))
-    for i, part in enumerate(choices):
+    prefix = ordered + [p for p in steps if p not in ordered]
+    frame = overview_key(question) == "ethernet"
+    route, supporting = {}, []
+    for part in choices:
+        if part in steps:
+            continue
         text = part.text
-        if part in steps or (part.header and not compare) or len(text) > 720:
+        if not (part.section or part.header) and (
+                NOISE.search(text) or "://" in text or text.endswith("?") or features(text)[2]):
             continue
-        if not part.section and (NOISE.search(text) or "://" in text or text.endswith("?") or len(text.split()) < 4):
-            continue
-        words, _, boilerplate = features(text)
-        if boilerplate and not part.section:
-            continue
-        score = 2 * len(terms & words) + 2 * len(roots & stems(text)) + 4 / part.source
         if hits:
-            hit = hits[part.source - 1]
-            heading, _ = local_heading(hit, part.start)
-            score += 1.25 * len(roots & stems(heading))
-            if hit.get("continuation") and roots & stems(text):
-                score += 5
-            if hit.get("series") and re.match(r"^[*•-] \w", text):
-                score += 14
-            if enumeration and roots & stems(heading) and re.match(r"^.{2,40}:\s+\w", text):
-                score += 14
-            if part in neighbors:
-                score += 15
-            if steps:
-                # Additional evidence should explain the actual steps. Discard
-                # passages that repeat the question with no procedural detail.
-                overlap = step_terms & stems(text)
-                if (part.source in step_sources or len(overlap) < 3 or STEP.match(text)
-                        or re.search(r"[?]|\b(?:figure|homework|analogous|whereas|example|instead)\b", text, re.I)
-                        or not text.endswith(".") or len(text) > 300 or text.count("\n") >= 3):
-                    continue
-                if not (roots & stems(text) or re.search(r"\b(?:steps|stages|completed)\b", text, re.I)):
-                    continue
-                score += 2 * len(overlap)
-                score += 8 * bool(re.match(r"^(?:once|after|when|because)\b", text, re.I))
-            score += 3 * any(term in text.casefold() for term in hit.get("focus", []))
-        score += 9 * bool("=" in text and terms & words)
-        if quantity and terms & words and MEASURE.search(text):
-            score += 9
-        score += 5 * bool(re.match(r"^.{2,38}:\s+\w", text) and roots & stems(text.partition(":")[0]))
-        score -= 4 * (text[0].islower() or text.endswith(","))
-        score -= 3 * bool(re.search(r"\b(?:summarized in|traces? (?:it|its) roots|as shown in)\b", text, re.I))
-        score += 5 * bool(direct and direct.search(text))
-        score += 11 * bool(re.search(r"\b(?:doubles?|halves|increases by|decreases by|per round.trip)\b", text, re.I))
-        score += 6 * bool(compare and part.header)
-        score += 2 * bool(MECHANISM.search(text)) + (part.source in main)
-        score += 2 * bool(re.search(r"\b(?:is|are|means|refers to|used to)\b", text, re.I))
-        if re.search(r"\b(?:is|are) (?:also )?(?:called|known as)\b", text, re.I) and len(roots & stems(text)) >= 2:
-            score += 7
-        score -= 2 * bool(re.search(r"\b(?:figure|section \d|chapter \d|above|shown)\b", text, re.I))
-        score += 1.5 * text.endswith(".")
-        score += 2 * bool(re.search(r"\b(?:when|because|to deal with)\b", text, re.I))
-        if i and choices[i-1].source == part.source and choices[i-1].section:
-            score += 4 if re.match(r"(?:it|this|they)\b", text, re.I) else 2
-        step = next((n for n, match in enumerate(FRAME_PATH)
-                     if re.search(match, text, re.I)), None) if frame else None
-        if step is not None:
-            score += 120
-            if "sending adapter" in text.lower():
-                score += 12
-        elif part.section:
-            score += 80
-        ranked.append((score, i, part, step))
-    # Once a full example is available, keep an overview focused on that
-    # example. A comprehensive answer has room to discuss further aspects.
-    walkthrough = depth != "comprehensive" and len({step for _, _, _, step in ranked if step is not None}) >= 7
-    selected, seen, counts = [], [], {}
-    if steps:
-        # Keep evidence IDs aligned with the actual step numbers. Put the
-        # introduction after the steps so a small model cannot shift them by one.
-        steps = ordered + [p for p in steps if p not in ordered]
-        if len(steps) > limit:
-            steps = ordered
-        prefix_cost = sum(len(p.text.encode()) + 32 for p in steps)
-        if prefix_cost <= budget:
-            selected = [(i - len(steps) - 2, p) for i, p in enumerate(steps)]
-            seen = [shingles(p.text) for p in steps]
-            budget -= prefix_cost
-            limit = min(limit, len(steps) + (6 if depth == "comprehensive" else 2))
-    used_steps = set()
-    for _, index, part, step in sorted(ranked, key=lambda row: -row[0]):
-        if len(selected) >= limit:
-            break
-        if hits and not steps:
             part = contextual(part, hits[part.source - 1])
-        size = len(part.text.encode()) + 32
-        if size > budget or (step is not None and step in used_steps) or (walkthrough and step is None):
-            continue
-        grams = shingles(part.text)
-        if not part.section and step is None:
-            if not enumeration and len(main) > 1 and counts.get(part.source, 0) >= 4:
+        if frame:
+            step = next((n for n, match in enumerate(FRAME_PATH) if re.search(match, text, re.I)), None)
+            if step is not None and step not in route:
+                route[step] = part
                 continue
-            if any(len(grams & other) > .55 * min(len(grams), len(other)) for other in seen):
-                continue
-        if step is not None:
-            used_steps.add(step)
-        order = step if step is not None else index + len(FRAME_PATH)
-        if part.section == "Overview":
-            order = -1
-        selected.append((order, part))
-        budget -= size
-        seen.append(grams)
-        counts[part.source] = counts.get(part.source, 0) + 1
-        if len(selected) >= limit:
-            break
-    return [part for _, part in sorted(selected)]
+        supporting.append(part)
+    return prefix + [route[n] for n in sorted(route)] + supporting
 
 
 def procedure(parts):
@@ -316,24 +195,28 @@ def procedure(parts):
 
 
 def request(question, previous, parts, depth, selection=""):
-    limit, _, instruction = LENGTH[depth]
+    limit, instruction = LENGTH[depth]
     if not selection and procedure(parts):
         instruction += " Follow the numbered steps in order and cite each step."
     elif not selection and parts and numbered_parts(parts[0].text, question):
         instruction += " Cover each named component in order with its function."
     elif any(p.section == "Variants" for p in parts):
-        instruction += (" Explain the common mechanism, walk through a normal case and a failure, "
-                        "then show how the named variants differ. Cite each part of a list.")
+        instruction += " Explain the shared mechanism and how each named variant handles a failure."
     elif COMPARE.search(question):
         instruction += " Compare both subjects on the same points."
     elif overview_key(question) and len(parts) > 3:
         instruction += " Start with a definition and follow one example through to its outcome."
     content = {"question": question, "previous_question": previous[:300],
-               "evidence": [{"id": n, "text": " ".join((part.header + " " + part.text).split())}
+               "evidence": [{"id": n, **({"section": part.section} if part.section else {}),
+                             "text": " ".join((part.header + " " + part.text).split())}
                             for n, part in enumerate(parts, 1)]}
     if selection:
-        content["selection"] = selection
-        instruction += " Explain the selection in context. Cite evidence 1 and any other passages you use."
+        if isinstance(selection, list):
+            content["selected_ids"] = selection
+            instruction += " Explain the selected passages in context and cite them."
+        else:
+            content["selection"] = selection
+            instruction += " Explain the selection in context. Cite evidence 1 and any other passages you use."
     prompt = [{"role": "system", "content": INSTRUCTIONS + "\n" + instruction},
               {"role": "user", "content": json.dumps(content, ensure_ascii=False, separators=(",", ":"))}]
     sentence = {"type": "object", "required": ["text", "refs"], "additionalProperties": False,
@@ -582,6 +465,21 @@ def supported(sentence, references):
     return all(words & stems(r.text) for r in references)
 
 
+def precise_citation(item):
+    """If one complete source sentence supports the same claim, highlight just that sentence."""
+    if item.header or item.also or not item.summary:
+        return item
+    options = []
+    for a, b in spans(item.text):
+        if a == 0 and b == len(item.text):
+            return item
+        candidate = replace(item, start=item.start + a, end=item.start + b, text=item.text[a:b])
+        if supported(item.summary, [candidate]):
+            options.append(candidate)
+    # Keep the full paragraph when different statements could be the source.
+    return options[0] if len(options) == 1 else item
+
+
 def step_support(text, cited, parts, steps):
     """Check whether a missing process outcome is explicitly stated in the same prompt.
 
@@ -808,7 +706,7 @@ def condition_and_result(question, parts, hits):
         return None
     terms = stems(question)
     for condition, result in zip(parts, parts[1:]):
-        if (condition.source != result.source or result.end - condition.start > 500
+        if (condition.source != result.source
                 or not re.match(r"^(?:if|when)\b", condition.text, re.I)
                 or not re.match(r"^(?:it |this |they )?(?:therefore|then|thus|consequently)\b", result.text, re.I)
                 or len(terms & stems(condition.text)) < 3):
@@ -819,9 +717,9 @@ def condition_and_result(question, parts, hits):
 
 
 def adjacent_span(left, right, hits):
-    """Return exactly one citation only for uninterrupted text in a single chunk."""
-    if (left.source != right.source or not 0 <= right.start - left.end <= 6
-            or right.end - left.start > 650 or left.header or right.header):
+    """Return exactly one citation only for uninterrupted text in a single source."""
+    if (left.source != right.source or right.start < left.end
+            or left.header or right.header):
         return None
     text = hits[left.source - 1]["text"]
     if text[left.end:right.start].strip():
@@ -909,7 +807,7 @@ def supporting_passages(question, parts, prose, hits, depth):
         for item in prose:
             if item.source == p.source and item.start == p.start and p.text.startswith(item.summary):
                 tail = p.text[len(item.summary):].lstrip()
-                if (tail.endswith(".") and len(tail) <= 450 and MECHANISM.search(tail)
+                if (tail.endswith(".") and MECHANISM.search(tail)
                         and not NOISE.search(tail) and "://" not in tail
                         and len(stems(tail) & stems(item.summary)) >= 2 and tail not in summary):
                     return [Evidence(p.source, p.end - len(tail), p.end, tail, section="From the same passage")]
@@ -917,8 +815,8 @@ def supporting_passages(question, parts, prose, hits, depth):
             if a < p.end:
                 continue
             text = hit["text"][a:b]
-            if (a - p.end <= 2 and not hit["text"][p.end:a].strip() and text.endswith(".")
-                    and len(text) <= 450 and not NOISE.search(text) and "://" not in text
+            if (not hit["text"][p.end:a].strip() and text.endswith(".")
+                    and not NOISE.search(text) and "://" not in text
                     and MECHANISM.search(text) and len(stems(text) & stems(p.text)) >= 2
                     and (p.source, a, b) not in cited):
                 return [Evidence(p.source, a, b, text, section="From the same passage")]

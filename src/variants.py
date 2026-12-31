@@ -3,8 +3,7 @@ import re
 
 from .coverage import BAD, FILLER, normalize_row, tokens
 from .database import connect, filters
-from .depth import DEPTHS
-from .passages import Evidence, passage_ranges
+from .passages import Evidence, paragraphs, passage_ranges
 from .retrieve import HIT_FIELDS, QUIZ, query_terms
 
 # A short slide may list "Alpha XYZ Method" and "Beta XYZ Method". The
@@ -28,7 +27,7 @@ def outline(question, hits):
                 groups.append([])
             groups[-1].append(label)
         for group in groups:
-            if 2 <= len({m[1] for m in group}) <= 5:
+            if len({m[1] for m in group}) >= 2:
                 return hit, group
     return None
 
@@ -36,19 +35,11 @@ def outline(question, hits):
 def prose(hit):
     for a, b, text in passage_ranges(hit["text"]):
         if (len(text.split()) >= 7 and text.endswith((".", "!")) and not SKIP.search(text)
-                and not BAD.search(text) and len(text) <= 550):
+                and not BAD.search(text)):
             yield a, b, text
 
 
-def following(db, hit, limit):
-    # IDs need not be consecutive, and the next global ID may be another file.
-    rows = db.execute(f"""SELECT {HIT_FIELDS} FROM chunks c JOIN documents d ON c.doc=d.id
-        WHERE c.doc=(SELECT doc FROM chunks WHERE id=?) AND c.id>? ORDER BY c.id LIMIT ?""",
-                      (hit["id"], hit["id"], limit))
-    return [normalize_row(row) for row in rows]
-
-
-def introduction(db, hits, name):
+def introduction(hits, name):
     """Find the definition and a list introduction, including split PDF bullets."""
     word = re.compile(r"\b" + re.escape(name.lower()) + r"\b")
     refs = []
@@ -69,43 +60,7 @@ def introduction(db, hits, name):
             if i + 1 < len(pieces) and pieces[i + 1][0] == b + 1:
                 b = pieces[i + 1][1]
             refs.append((hit, a, b))
-            for page in following(db, hit, 1):
-                overlap = page["text"].partition("\n")[0]
-                if len(overlap) < 12 or not hit["text"].endswith(overlap):
-                    break
-                for start, end, _ in prose(page):
-                    line = page["text"][start:end]
-                    if re.match(r"^[A-Z][a-z ]{3,28}\. [A-Z]", line) or re.search(r"\([A-Z]{2,8}\)", line):
-                        refs.append((page, start, end))
             return refs
-    return refs
-
-
-def section(db, hit, start, name):
-    """Read the opening paragraphs and continue only across a real chunk overlap."""
-    refs = []
-    previous = ""
-    for page in [hit, *following(db, hit, 3)]:
-        body = page["text"]
-        if page is not hit:
-            overlap = body.partition("\n")[0]
-            if len(overlap) < 12 or not previous.endswith(overlap):
-                break
-            start = len(overlap)
-        previous = body
-        boundary = re.search(r"(?m)^#{1,6} ", body[start:])
-        end = start + boundary.start() if boundary else len(body)
-        pieces = [(a, b) for a, b, _ in prose(page) if a >= start and b <= end]
-        if not pieces:
-            break
-        a, b = pieces[0]
-        for c, d in pieces[1:]:
-            if c != b + 1 or d - a > 550:
-                break
-            b = d
-        if page is hit and name not in tokens(body[a:b]):
-            break
-        refs.append((page, a, b))
     return refs
 
 
@@ -135,14 +90,16 @@ def member(db, name, category, scope):
                      - 3 * bool(re.search(r"\b(?:whereas|however)\b", text)))
             definitions.append((score, hit, a, b))
             for c, d, line in pieces[i + 1:]:
-                if d - a > 460 or "\n\n" in hit["text"][b:c]:
+                if "\n\n" in hit["text"][b:c]:
                     break
                 if CONDITION.match(line):
                     conditions.append((score + 2 * (c == b + 1), hit, a, d))
                     break
-    for _, hit, start in sorted(openings, key=lambda r: -r[0]):
-        if refs := section(db, hit, start, key):
-            return refs
+    if openings:
+        # The heading can be the last line of an index chunk. The actual
+        # paragraphs are resolved from the continuous source after retrieval.
+        _, hit, end = max(openings, key=lambda r: r[0])
+        return [(hit, heading.search(hit["text"]).start(), end)]
     result = []
     for pool in (definitions, conditions):
         if pool:
@@ -178,23 +135,43 @@ def expand_variants(path, question, hits, scope, depth):
                 item["reading"].append((title, a, b))
 
         if not focused:
-            add(acronym, introduction(db, hits, acronym))
+            add(acronym, introduction(hits, acronym))
             add("Variants", [(listing, labels[0].start(), labels[-1].end())])
         for name in focused or names:
             add(name, member(db, name, category, scope))
     if len(result) < 2 or not any(label in names for hit in result.values() for label, *_ in hit["reading"]):
         return []
-    return list(result.values())[:DEPTHS[depth].sources]
+    return list(result.values())
 
 
 def reading(hits, depth):
+    """Read whole named sections or the paragraphs explaining a matched term."""
     parts = []
-    budget = DEPTHS[depth].bytes
     for source, hit in enumerate(hits, 1):
+        body = hit["text"]
+        blocks = list(paragraphs(body))
         for label, a, b in hit.get("reading", ()):
-            text = hit["text"][a:b]
-            cost = len(text.encode()) + 32
-            if cost <= budget:
-                parts.append(Evidence(source, a, b, text, section=label))
-                budget -= cost
-    return parts
+            if label == "Variants":
+                parts.append(Evidence(source, a, b, body[a:b], section=label))
+                continue
+            if heading := re.match(r"^(#{1,6}) ", body[a:b]):
+                # Include subsections, stopping at a sibling or parent heading.
+                stop = re.search(r"(?m)^#{1," + str(len(heading[1])) + r"} ", body[b:])
+                a, b = b, b + stop.start() if stop else len(body)
+            else:
+                # A definition near the end of an analogy should introduce
+                # the topic. Keep the full explanation following it together.
+                for pos, block in blocks:
+                    if pos <= a < pos + len(block) and not label.isupper():
+                        a = pos
+                    if pos < b <= pos + len(block):
+                        b = pos + len(block)
+                        break
+            for pos, block in paragraphs(body[a:b]):
+                ranges = passage_ranges(block)
+                if not ranges:
+                    continue
+                lo = a + pos + ranges[0][0]
+                hi = a + pos + ranges[-1][1]
+                parts.append(Evidence(source, lo, hi, body[lo:hi], section=label))
+    return list(dict.fromkeys(parts))

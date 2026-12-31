@@ -263,7 +263,7 @@ def matches(key, pool, outline):
             continue
         for start, end, _ in passage_ranges(text):
             value = text[start:end]
-            if not 36 <= len(value) <= 540 or BAD.search(value) or value.endswith("?") or "|" in value:
+            if len(value) < 36 or BAD.search(value) or value.endswith("?") or "|" in value:
                 continue
             if (not VERB.search(value) or not re.search(r"[.!?]$|:\n", value)
                     or re.search(r"[¢©<>_]|(?:\b\w{1,3} ){6}|\b(?:1o+g?base\w*|lot mbps|248 possible|jink)\b", value, re.I)):
@@ -295,7 +295,6 @@ def matches(key, pool, outline):
                 score -= 2 * bool(re.match(r"(?:it|they|this|that|these|also|however|therefore|for example)\b", value, re.I))
                 score -= 2 * bool(re.match(r"(?:\d+\. |as an example|specifically|suppose|in this example)", value, re.I))
                 score -= 3 * bool(re.search(r"\n\n(?![-*•] )", value))
-                score -= len(value) / 400
                 if score >= 5:
                     found[order].append(Match(score, hit["id"], start, end, value))
     return found
@@ -431,7 +430,7 @@ def cover(path, question, hits, topics, scope, depth):
                 if QUIZ.search(row["title"].replace("_", " ")) or features(body)[2]:
                     continue
                 steps = [value for _, _, value in passage_ranges(body)
-                         if value.endswith(".") and not BAD.search(value) and len(value) <= 300]
+                         if value.endswith(".") and not BAD.search(value)]
                 if (any(key in step and re.search(r"\bsend(?:ing|er)\b", step) for step in steps)
                         and any(re.search(r"\breceiv(?:ing|er)\b", step) for step in steps)):
                     process.append(normalize_row(row))

@@ -9,15 +9,13 @@ BRIEF = re.compile(r"\b(?:only|just|names alone|briefly|in brief|in one sentence
 class Budget:
     sources: int
     passages: int
-    excerpts: int
-    bytes: int
     sections: int
 
 
 DEPTHS = {
-    "brief": Budget(6, 3, 26, 4900, 0),
-    "detailed": Budget(12, 12, 48, 7800, 8),
-    "comprehensive": Budget(18, 16, 64, 11200, 11),
+    "brief": Budget(6, 3, 0),
+    "detailed": Budget(12, 12, 8),
+    "comprehensive": Budget(18, 16, 11),
 }
 
 
