@@ -832,6 +832,70 @@ class StudyTests(unittest.TestCase):
         doc = read_lecture(self.db, hit["id"], parts[0].start, parts[0].end)
         self.assertIn('<mark id="evidence">' + sentence + '</mark>', render(doc, hit["id"]))
 
+    def test_a_long_wrapped_bullet_keeps_its_introduction_and_exact_offsets(self):
+        intro = "Three capabilities are required in the observation system to sample distant stars:"
+        item = "* Sampling. First, the sensor captures a short exposure to measure\n\nthe background light."
+        body = intro + "\n\n" + item + " Longer exposures record progressively fainter sources." * 14
+        parts = candidates([{"text": body}])
+        self.assertIn(intro, parts[0].text)
+        self.assertIn("Sampling", parts[0].text)
+        self.assertTrue(all(len(p.text) < 720 and p.text == body[p.start:p.end] for p in parts))
+        self.assertTrue(any("background light" in p.text for p in parts))
+
+    def test_variant_names_lead_to_scoped_explanations_with_reader_links(self):
+        self.a.write_text("---\nunit: 3\n---\nA fixture for holding a lens is called an LFX mount.\n\n"
+                          "Spring LFX Mount\n\nMagnetic LFX Mount")
+        self.b.write_text("---\nunit: 3\n---\n## Spring Mount\n\n"
+                          "The spring mount uses a lever to hold the lens in place. "
+                          "When the lever is lifted, the lens is released.\n\n"
+                          "## Magnetic Mount\n\nThe magnetic mount uses a ring to hold the lens in place.")
+        (self.notes / "outside.md").write_text("---\nunit: 4\n---\n## Spring Mount\n\n"
+                                                "The spring mount uses an unrelated outside mechanism.")
+        sync(self.db, self.subjects)
+        for question in ("explain LFX", "Explain the working of lfx mounts"):
+            result, = research(self.db, None, question, unit="3", use_vectors=False, thinking=False)
+            hits = result["hits"]
+            parts = prepare(question, candidates(hits), "comprehensive", hits)
+            self.assertEqual([p.section for p in parts], ["LFX", "Variants", "Spring", "Magnetic"])
+            self.assertIn("lever", parts[2].text)
+            self.assertIn("ring", parts[3].text)
+            for p in parts:
+                hit = hits[p.source-1]
+                self.assertEqual(hit["unit"], "3")
+                self.assertEqual(hit["text"][p.start:p.end], p.text)
+                self.assertIn('id="evidence"', render(read_lecture(self.db, hit["id"], p.start, p.end), hit["id"]))
+
+        self.transport.selection = json.dumps({"sentences": [
+            {"text": "A fixture for holding a lens is called an LFX mount.", "refs": [1]},
+            {"text": "The mount holds 999 lenses.", "refs": [1]}]})
+        req = {"question": "Explain LFX", "style": "explain", "depth": "comprehensive",
+               "unit": "3", "thinking": False}
+        events = list(self.app.events(req))
+        items = [e for e in events if e["type"] == "evidence"]
+        self.assertEqual([e["section"] for e in items], ["", "Spring", "Magnetic"])
+        self.assertTrue(items[0]["summary"])
+        self.assertTrue(all(not item["summary"] and item["paragraph"] for item in items[1:]))
+        self.assertNotIn("999", json.dumps(items))
+        self.assertIn("quoted directly", events[-2]["text"])
+        self.transport.selection = "{}"
+        events = list(self.app.events(req))
+        items = [e for e in events if e["type"] == "evidence"]
+        self.assertEqual([e["section"] for e in items], ["LFX", "Spring", "Magnetic"])
+
+    def test_thin_answer_can_show_an_adjacent_explanation_without_crossing_headings(self):
+        intro = "The sensor monitors the pressure inside a chamber."
+        mechanism = "When the pressure increases, the sensor sends a warning to the operator."
+        self.transport.selection = json.dumps({"sentences": [{"text": intro, "refs": [1]}]})
+        for separator in (" ", "\n\n## Unrelated topic\n\n"):
+            self.a.write_text(intro + separator + mechanism)
+            sync(self.db, self.subjects)
+            q = {"question": "Explain the sensor.", "thinking": False, "style": "explain"}
+            items = [e for e in self.app.events(q) if e["type"] == "evidence"]
+            self.assertEqual([e["summary"] or e["text"] for e in items],
+                             [intro, mechanism] if separator == " " else [intro])
+            brief = [e for e in self.app.events(q | {"depth": "brief"}) if e["type"] == "evidence"]
+            self.assertEqual([e["summary"] or e["text"] for e in brief], [intro])
+
     def test_rank_distinctive_words_and_comparison_tables(self):
         self.a.write_text("---\ntitle: Class Assignment\n---\n"
                           "Telemetry uses a star-topology network to relay measurements from sensors.")

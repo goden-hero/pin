@@ -1,4 +1,5 @@
 """Regression checks for citation mistakes found during manual answer review."""
+from dataclasses import replace
 import json
 from types import SimpleNamespace
 from unittest import TestCase
@@ -107,6 +108,47 @@ class GroundingTests(TestCase):
         answer = paragraphs(verified_sentences(payload, parts, "detailed", "How many bits are in a byte?"))
         self.assertEqual([p.summary for p in answer], [parts[0].text])
         self.assertEqual(verified_sentences(payload, parts, "detailed", "How do plants absorb light?"), [])
+
+    def test_a_rejected_opening_does_not_erase_the_working_explanation(self):
+        lines = ["The pump uses a piston to move water.",
+                 "The piston draws water into a chamber.",
+                 "A spring closes the inlet valve.",
+                 "The piston forces the water through the outlet."]
+        parts = [proof(line, i) for i, line in enumerate(lines, 1)]
+        bad = {"text": "The pump delivers 999 liters.", "refs": [1]}
+        rows = [{"text": p.text, "refs": [p.source]} for p in parts]
+        payload = {"sentences": [bad, *rows[:3], bad, rows[3]]}
+        result = verified_sentences(payload, parts, "detailed", "Explain the pump.")
+        self.assertEqual([p.summary for p in result], lines)
+
+    def test_a_list_cites_missing_items_only_within_its_own_section(self):
+        parts = [replace(proof(line, i), section="Assembly") for i, line in enumerate([
+            "Assembly requires three different materials including wood for the base.",
+            "Steel supports hold the structure upright.", "The panels are made of glass."], 1)]
+        claim = "Assembly requires three different materials including wood, steel, and glass."
+        payload = {"sentences": [{"text": claim, "refs": [1]}]}
+        result = verified_sentences(payload, parts, "comprehensive")
+        self.assertEqual([p.source for p in result[0].also], [2, 3])
+        result = verified_sentences(payload, parts, "comprehensive", excluded={3})
+        self.assertEqual([p.source for p in result[0].also], [2])
+
+    def test_aliased_variant_needs_its_own_evidence(self):
+        parts = [replace(proof("Spring LFX Mount\n\nMagnetic LFX Mount"), section="Variants"),
+                 replace(proof("The spring mount uses a lever to hold the lens.", 2), section="Spring"),
+                 replace(proof("The lever releases the lens when lifted.", 3), section="Spring")]
+        def check(text):
+            payload = {"sentences": [{"text": text, "refs": [2]}]}
+            return verified_sentences(payload, parts, "comprehensive", "Explain spring mounts.")
+        self.assertTrue(check("The Spring LFX Mount uses a lever to hold the lens."))
+        self.assertFalse(check("The Magnetic LFX Mount uses a lever to hold the lens."))
+        self.assertFalse(check("The Spring LFX Mount uses 42 levers to hold the lens."))
+
+    def test_context_and_halved_quantity_cannot_change(self):
+        refs = [proof("During cooling, the temperature of the sample doubles.")]
+        self.assertFalse(supported("During rapid heating, the temperature of the sample doubles.", refs))
+        refs = [proof("The threshold is set to half the current sample size."),
+                proof("The sample size is reduced.", 2)]
+        self.assertFalse(supported("The sample size is reduced to half.", refs))
 
     def test_fallback_does_not_need_a_predefined_outline(self):
         text = "A light microscope uses lenses to magnify a specimen."

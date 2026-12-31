@@ -6,7 +6,9 @@ import re
 from .anchor import anchored_query, excerpt
 from .coverage import overview_key
 from .depth import DEPTHS
+from .passages import Evidence, passage_ranges
 from .sequence import STEP, local_heading, ordered_steps
+from .variants import LABEL, reading
 from .research import explanation, numbered_parts
 from .retrieve import COMPARE, defining_sentence, features, query_terms, shingles
 
@@ -137,6 +139,8 @@ def prepare(question, choices, depth, hits=None, *, attached=True):
     """Reserve the main facts, then add nearby sentences explaining how and why."""
     if attached and hits and hits[0].get("anchor"):
         return focused(question, choices, depth, hits)
+    if hits and hits[0].get("reading"):
+        return reading(hits, depth)[:LENGTH[depth][1]]
     limit = LENGTH[depth][1]
     terms = set(query_terms(question))
     roots = stems(" ".join(terms))
@@ -197,7 +201,7 @@ def prepare(question, choices, depth, hits=None, *, attached=True):
         text = part.text
         if part in steps or (part.header and not compare) or len(text) > 720:
             continue
-        if not part.section and (NOISE.search(text) or text.endswith("?") or len(text.split()) < 4):
+        if not part.section and (NOISE.search(text) or "://" in text or text.endswith("?") or len(text.split()) < 4):
             continue
         words, _, boilerplate = features(text)
         if boilerplate and not part.section:
@@ -317,6 +321,9 @@ def request(question, previous, parts, depth, selection=""):
         instruction += " Follow the numbered steps in order and cite each step."
     elif not selection and parts and numbered_parts(parts[0].text, question):
         instruction += " Cover each named component in order with its function."
+    elif any(p.section == "Variants" for p in parts):
+        instruction += (" Explain the common mechanism, walk through a normal case and a failure, "
+                        "then show how the named variants differ. Cite each part of a list.")
     elif COMPARE.search(question):
         instruction += " Compare both subjects on the same points."
     elif overview_key(question) and len(parts) > 3:
@@ -481,6 +488,19 @@ def supported(sentence, references):
     source = evidence.casefold()
     if not consistent_pairs(sentence, references):
         return False
+    # A true statement about one stage cannot be moved under a different
+    # stage's name. The named context must occur in the cited evidence.
+    context = re.match(r"^(?:In|During) (?:the )?([\w -]{3,50}), ", sentence)
+    if context:
+        named = stems(context[1])
+        if len(named) >= 2 and len(named & stems(evidence)) < 2:
+            return False
+    # 'A is set to half of B' does not say that B was halved.
+    halved = re.search(r"\b([\w-]+) (?:is|was) (?:reduced|set|cut) to half\b", sentence, re.I)
+    if halved and not any(re.search(r"\b" + re.escape(halved[1]) +
+                                    r" (?:is|was) (?:reduced|set|cut) to half\b", p.text, re.I)
+                          for p in references):
+        return False
     # A matching number does not make "includes" and "excludes" equivalent.
     for action, opposite in (("includ", "exclud"), ("exclud", "includ")):
         obj = re.search(r"\b" + action + r"(?:es?|ing|ed)\s+([^,;.]+)", sentence.casefold())
@@ -611,6 +631,35 @@ DEPENDENT = re.compile(r"^(?:this|that|these|those|it|its|they|their|then|also|t
                        r"therefore|however|instead|as a result|for example|in contrast)\b", re.I)
 
 
+def variant_subject(text, cited, parts):
+    """Resolve a long slide label to the shorter name used in its own section."""
+    listing = next((p for p in parts if p.section == "Variants"), None)
+    refs = [p for p in cited if p != listing]
+    if not listing or not refs:
+        return None
+    for label in LABEL.finditer(listing.text):
+        name, acronym, category, short = label.groups()
+        if any(p.section != name for p in refs):
+            continue
+        # Only replace a literal name at the start of the sentence. The
+        # original evidence must independently support the entire predicate.
+        titles = [f"{name} {acronym} {category}"]
+        if short:
+            titles.append(f"{name} ({short}) {category}")
+        title = "|".join(map(re.escape, titles))
+        subject = re.match(r"^(?:The )?(?:" + title + r") (.+)", text, re.I)
+        if not subject or not supported(subject[1], refs):
+            continue
+        simple = f"The {name} {category.lower()} {subject[1]}"
+        if not any(name.lower() in p.text.lower() for p in refs) or not supported(simple, refs):
+            intro = next((p for p in parts if p.section == name and name.lower() in p.text.lower()), None)
+            if not intro or intro in refs or len(refs) >= 3 or not supported(simple, [*refs, intro]):
+                continue
+            refs.append(intro)
+        return simple, [replace(p, section="") for p in refs]
+    return None
+
+
 def verified_sentences(payload, parts, depth, question="", *, excluded=()):
     """Bind each generated sentence to real, server-owned excerpts and reader offsets."""
     sentences = payload.get("sentences") if isinstance(payload, dict) else None
@@ -635,17 +684,27 @@ def verified_sentences(payload, parts, depth, question="", *, excluded=()):
                 or not isinstance(refs, list) or not 1 <= len(refs) <= 3
                 or any(type(n) is not int or not 1 <= n <= len(parts) or n in excluded for n in refs)):
             continue
-        evidence = [replace(parts[n-1], section="") for n in dict.fromkeys(refs)]
+        cited = [parts[n-1] for n in dict.fromkeys(refs)]
+        evidence = [replace(p, section="") for p in cited]
         if index != last + 1 and DEPENDENT.search(text):
             continue
         if not supported(text, evidence):
+            variant = variant_subject(text, cited, parts) if not excluded else None
             support = step_support(text, evidence, parts, steps) if not excluded else None
             if not support and last == index - 1:
                 for previous in reversed(accepted[-2:]):
                     support = prior_subject(text, evidence, previous)
                     if support:
                         break
-            if support:
+            # An unsupported statement of purpose need not erase a complete
+            # standalone description of what is used. Recheck the shorter claim.
+            core = re.fullmatch(r"(.{10,200}\buses? [\w -]{3,50}) to ensure [^,.]{3,100}\.", text)
+            if variant:
+                text, evidence = variant
+            elif (core and len(evidence) == 1 and not NEGATION.search(text)
+                  and stems(core[1]) <= stems(evidence[0].text) and supported(core[1] + ".", evidence)):
+                text = core[1] + "."
+            elif support:
                 evidence.append(replace(support, section=""))
             else:
                 # Remove an unsupported introductory purpose only when the
@@ -655,11 +714,36 @@ def verified_sentences(payload, parts, depth, question="", *, excluded=()):
                     continue
                 text = tail[1][:1].upper() + tail[1][1:]
         words = stems(text)
-        # Drop redundant references that add only a shared topic word.
+        # Free space for the actual list items by dropping redundant
+        # references. Every remaining set must still pass the normal checks.
+        listing = "," in text and " and " in text
         for part in evidence.copy():
             rest = [p for p in evidence if p != part]
-            if rest and len(words & stems(part.text)) <= 1 and supported(text, rest):
+            overlap = words & stems(part.text)
+            if (rest and (listing or len(overlap) <= 1) and overlap <= stems(" ".join(r.text for r in rest))
+                    and supported(text, rest)):
                 evidence = rest
+        # A list may cite its introduction even when the actual entries are
+        # on the next page. Add only missing terms from the same section,
+        # after the original claim passed all checks on its own.
+        section = cited[0].section
+        example = re.search(r"\bsuch as ([\w -]{2,40})[,.;]", text, re.I)
+        if section and (listing or example):
+            missing = words - stems(" ".join(p.text for p in evidence))
+            for n, part in enumerate(parts, 1):
+                if len(evidence) >= 3 or not missing:
+                    break
+                if n in excluded or NEGATION.search(part.text):
+                    continue
+                terms = stems(part.text)
+                # An example may be explained in a separate subsection.
+                direct = (example and stems(example[1]) <= terms and missing & stems(example[1])
+                          and len(words & terms) >= 3)
+                if part.section != section and not direct:
+                    continue
+                if missing & terms and supported(text, [*evidence, part]):
+                    evidence.append(replace(part, section=""))
+                    missing -= terms
         accepted.append(replace(evidence[0], summary=text, also=tuple(evidence[1:])))
         if not runs or index != last + 1:
             runs.append([])
@@ -688,6 +772,16 @@ def verified_sentences(payload, parts, depth, question="", *, excluded=()):
             cited = stems(" ".join(r.text for r in (p, *p.also)))
             if len(terms & stems(p.summary) & cited) >= required:
                 independent.append(p)
+        # Once the answer has a grounded opening, later sentences can
+        # explain it without repeating the student's search terms. Require
+        # a fresh connection across each gap left by a rejected sentence.
+        if independent and independent[0] == accepted[0] and len(accepted) * 2 >= len(sentences):
+            kept, context = [], set()
+            for run in runs:
+                if run[0] in independent or len(stems(run[0].summary) & context) >= 2:
+                    kept.extend(run)
+                    context.update(stems(" ".join(item.summary for item in run)))
+            return kept
         return independent[:3]
     return accepted
 
@@ -733,6 +827,103 @@ def adjacent_span(left, right, hits):
     if text[left.end:right.start].strip():
         return None
     return replace(left, end=right.end, text=text[left.start:right.end], section="")
+
+
+def supporting_passages(question, parts, prose, hits, depth):
+    """Keep useful explanations when a draft collapses to little more than a definition.
+
+    These are original passages. Never turn a rejected model sentence into a quotation.
+    """
+    if depth == "brief" or not parts:
+        return []
+    cited = {(ref.source, ref.start, ref.end) for item in prose for ref in (item, *item.also)}
+    summary = " ".join(item.summary for item in prose)
+    thin = len(prose) < (5 if depth == "comprehensive" else 3) and len(summary.split()) < 90
+    groups = {}
+    for p in parts:
+        if p.section and not p.header:
+            groups.setdefault(p.section, []).append(p)
+
+    def used(p):
+        return (p.source, p.start, p.end) in cited
+
+    if hits[0].get("reading"):
+        # A list of names cannot substitute for an explanation of each name.
+        result = []
+        family = "Variants" in groups
+        terms = stems(question)
+        for name, members in groups.items():
+            if name == "Variants":
+                continue
+            covered = stems(" ".join(item.summary for item in prose
+                                     if name.casefold() in item.summary.casefold()
+                                     or any(item.source == m.source for m in members)))
+            # A summary often lists the components without explaining what
+            # they do. A short titled entry or stated purpose can fill that
+            # gap, even when its surrounding paragraph is much longer.
+            detail = None
+            if depth == "comprehensive" and family:
+                for p in members:
+                    opening = re.match(r"(?:[A-Z][a-z -]{3,30}\. [A-Z]|To (?:prevent|avoid|detect|allow) )"
+                                       r"[^.!?\n]{20,210}\.", p.text)
+                    if opening and len(stems(opening[0]) - covered) >= 3:
+                        detail = replace(p, end=p.start + opening.end(), text=opening[0])
+                        break
+            available = [p for p in members if not used(p)]
+            if not family:
+                if thin and available:
+                    result.append(max(available, key=lambda p: len(terms & stems(p.text))))
+            else:
+                if not any(used(p) for p in members):
+                    result.append(members[0])
+                # A concrete outcome belongs with its condition. Prefer a
+                # complete paragraph over an isolated formula or OCR fragment.
+                if not name.isupper() and (thin or depth == "comprehensive"):
+                    for p in available:
+                        if p in result or re.match(r"^\d+[.)]", p.text):
+                            continue
+                        condition = re.search(r"\b(?:If|When|Once) [^.!?]{5,120}, [^.!?]+[.!]", p.text)
+                        if not condition or len(stems(condition[0]) - covered) < 2:
+                            continue
+                        start = next((a for a, b, _ in passage_ranges(p.text)
+                                      if a <= condition.start() < b), condition.start())
+                        end = condition.end()
+                        while follow := re.match(r" (?:If|When|Once) [^.!?]+[.!]", p.text[end:]):
+                            end += follow.end()
+                        result.append(replace(p, start=p.start + start, end=p.start + end, text=p.text[start:end]))
+                        break
+                if detail and not any(p.source == detail.source and p.start <= detail.start and
+                                      p.end >= detail.end for p in result):
+                    result.append(detail)
+        return result
+    if not thin or not prose or not (overview_key(question) or re.search(r"\bhow\b", question, re.I)):
+        return []
+    # For ordinary prose, use only immediately adjoining explanatory text.
+    # No unrelated keyword matches, headings, exercises or new examples.
+    for p in parts:
+        if not used(p) or p.header:
+            continue
+        hit = hits[p.source - 1]
+        # The passage splitter intentionally joins short sentences. If
+        # the draft quoted only the first one, the next may be inside it.
+        for item in prose:
+            if item.source == p.source and item.start == p.start and p.text.startswith(item.summary):
+                tail = p.text[len(item.summary):].lstrip()
+                if (tail.endswith(".") and len(tail) <= 450 and MECHANISM.search(tail)
+                        and not NOISE.search(tail) and "://" not in tail
+                        and len(stems(tail) & stems(item.summary)) >= 2 and tail not in summary):
+                    return [Evidence(p.source, p.end - len(tail), p.end, tail, section="From the same passage")]
+        for a, b, _ in passage_ranges(hit["text"]):
+            if a < p.end:
+                continue
+            text = hit["text"][a:b]
+            if (a - p.end <= 2 and not hit["text"][p.end:a].strip() and text.endswith(".")
+                    and len(text) <= 450 and not NOISE.search(text) and "://" not in text
+                    and MECHANISM.search(text) and len(stems(text) & stems(p.text)) >= 2
+                    and (p.source, a, b) not in cited):
+                return [Evidence(p.source, a, b, text, section="From the same passage")]
+            break
+    return []
 
 
 def direct_excerpts(question, parts, depth, hits=None):
@@ -822,7 +1013,7 @@ def repetition_key(text):
     return stems(text), constraints
 
 
-def paragraphs(sentences):
+def paragraphs(sentences, sections=()):
     """Remove repeated conclusions without dropping a new condition, step or value."""
     accepted, seen = [], []
     for item in sentences:
@@ -835,6 +1026,18 @@ def paragraphs(sentences):
             continue
         seen.append((words, refs, constraints))
         accepted.append(item)
+    # When the notes name variants, keep each one's behavior together.
+    if sections:
+        labels = {(p.source, p.start, p.end): p.section for p in sections if p.section != "Variants"}
+        result, last, number = [], "", 0
+        for item in accepted:
+            label = next((labels[k] for p in (item, *item.also)
+                          if (k := (p.source, p.start, p.end)) in labels), last)
+            if not result or label != last:
+                number += 1
+            result.append(replace(item, paragraph=number))
+            last = label
+        return result
     # Distribute the sentences evenly without leaving an orphan at the end.
     size = len(accepted)
     count = (size + 2) // 3

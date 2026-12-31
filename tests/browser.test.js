@@ -371,6 +371,20 @@ test("a connected explanation keeps sentence citations, exact quotes and copy te
   assert.equal(el.readerTitle.textContent, extra.title);
 });
 
+test("a supporting paragraph stays separate from generated prose and retains citation numbering", async () => {
+  const page = await browser(new Map());
+  const extra = {...proof, paragraph: 2, section: "From the same passage",
+    text: "Unrelated detail.", start: 21, end: 38};
+  await page.ask([sources, {...proof, paragraph: 1, summary: "Routing."}, extra]);
+  const restored = await page.reload();
+  const nodes = restored.el.turns.all();
+  const block = nodes.find(n => n.className === "note-passage");
+  assert.ok(block.children.includes(extra.text));
+  assert.equal(block.querySelector("a.cite").textContent, "[2]");
+  assert.equal(block.querySelector("a.cite").href, "/read/12/21/38#evidence");
+  assert.ok(nodes.some(n => n.className === "answer-topic" && n.textContent === extra.section));
+});
+
 test("a mismatched supporting quote prevents the entire sentence from displaying", async () => {
   const {el, ask} = await browser(new Map());
   await ask([sources, {...proof, summary: "Unsupported.", paragraph: 1, also: [{...proof, start: 0}]}]);

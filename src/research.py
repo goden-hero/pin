@@ -13,6 +13,7 @@ from .depth import BRIEF, DEPTHS, answer_depth
 from .embeddings import ModelError
 from .glossary import glossary_entries, lookup_term
 from .sequence import continuations
+from .variants import expand_variants
 from .retrieve import COMPARE, HIT_FIELDS, TOKEN, keywords, search, shingles
 
 MAX_SOURCES = 12
@@ -187,6 +188,10 @@ def research(path, models, question, *, previous="", subject="", unit="", collec
                                  "Using the indexed matches.").strip()
     start = perf_counter()
     expanded = expand(path, hits, query, topics + aliases, scope, depth)
-    result["hits"] = prioritize(continuations(path, query, expanded, depth, scope), target, DEPTHS[depth].sources)
+    # Keep both the initial ranking and sections discovered by the planner.
+    pool = {hit["id"]: hit for hit in (*hits, *expanded)}
+    variants = [] if target else expand_variants(path, query, pool.values(), scope, depth)
+    result["hits"] = variants or prioritize(continuations(path, query, expanded, depth, scope), target,
+                                             DEPTHS[depth].sources)
     result["ms"] += round((perf_counter() - start) * 1000)
     yield result

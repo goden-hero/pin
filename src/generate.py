@@ -225,7 +225,7 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
                                                             "comprehensive": 1400}[depth],
                              "temperature": 0})
                 verified = explain.verified_sentences(response, parts, depth, query, excluded=excluded)
-                prose = explain.paragraphs(verified)
+                prose = explain.paragraphs(verified, parts if hits[0].get("reading") else ())
                 if not attached and not steps and not excluded:
                     if direct := explain.explicit_answer(query, parts, prose, hits):
                         models.selection_warning = "Showing the example from your notes for this question."
@@ -251,9 +251,15 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
                     if None in positions or positions != sorted(positions):
                         prose = []
                 if prose:
-                    if len(verified) < len(response["sentences"]):
+                    extra = [] if attached or steps or excluded else explain.supporting_passages(
+                        query, parts, prose, hits, depth)
+                    if extra:
+                        models.selection_warning = "Additional details are quoted directly from your notes."
+                    elif len(verified) < len(response["sentences"]):
                         models.selection_warning = "Some sentences were omitted because their citations could not be verified."
                     yield from prose
+                    for i, part in enumerate(extra, prose[-1].paragraph + 1):
+                        yield replace(part, paragraph=i)
                     return
                 reason = "The explanation could not be verified against the cited passages."
             except (OSError, httpx.HTTPError, ollama.ResponseError, ValueError, ModelError):
@@ -266,6 +272,12 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
                 models.selection_warning = reason + " Showing the original steps in order."
                 yield from steps
                 return
+            if hits[0].get("reading") and not excluded:
+                passages = explain.supporting_passages(query, parts, [], hits, depth)
+                if passages:
+                    models.selection_warning = reason + " Showing the relevant sections from your notes."
+                    yield from passages
+                    return
             if any(p.section in {"Collision detection", "Stopping transmission"} for p in parts):
                 # Preserve the stated reason alongside its limit, even if the
                 # model omits a citation or confuses detection with prevention.
@@ -363,7 +375,9 @@ def answer(models, question, hits, previous="", model="", depth="detailed", styl
             separator = "" if not paragraph else (" " if paragraph == part.paragraph else "\n\n")
             paragraph = part.paragraph
             sources = dict.fromkeys(p.source for p in (part, *part.also))
-            yield separator + part.summary + " " + " ".join(f"[{source}]" for source in sources)
+            label = part.section + "\n" if part.section and part.section != section else ""
+            section = part.section
+            yield separator + label + (part.summary or part.text) + " " + " ".join(f"[{source}]" for source in sources)
             continue
         if part.section and part.section != section:
             yield part.section + "\n"

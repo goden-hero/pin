@@ -36,7 +36,7 @@ def keywords(text):
 
 def query_terms(text):
     """Keep distinctive words for matching. Generic question words still count if used alone."""
-    terms = keywords(text)
+    terms = keywords(re.sub(r"\bworking of\b", "", text, flags=re.I))
     return [term for term in terms if term not in QUESTION_WORDS] or terms
 
 
@@ -266,6 +266,12 @@ def rank(db, words, sparse, semantic, limit, *, dense_checked=False, diverse=Fal
         best_coverage = max(best_coverage, coverage)
         # A title alone often describes a whole slide deck. Reward actual evidence.
         score = scores[item["id"]] + .85 * coverage
+        # Several URLs on a reading-list slide can outscore a textbook
+        # definition simply because each slug repeats the search phrase.
+        if "://" in text and not want_quiz:
+            prose = re.sub(r"(?m)^.*https?://.*$", "", text)
+            if not terms.intersection(features(prose)[0]):
+                score *= .2
         if any(marker in normalized for marker in explicit):
             score += .34
         if pairs:

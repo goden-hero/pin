@@ -370,10 +370,13 @@ function appendEvidence(node, turn, index) {
   if (item.paragraph) {
     let paragraph = node.lastElementChild;
     if (item.paragraph !== turn.evidence[index - 1]?.paragraph) {
-      paragraph = element("p", "explanation");
+      if (item.section && item.section !== turn.evidence[index - 1]?.section) {
+        node.append(element("h3", "answer-topic", item.section));
+      }
+      paragraph = item.summary ? element("p", "explanation") : element("blockquote", "note-passage");
       node.append(paragraph);
     } else paragraph.append(" ");
-    paragraph.append(item.summary);
+    paragraph.append(item.summary || item.text);
     for (const {number, part} of references(turn, item)) {
       const link = readerLink(turn.hits[part.source - 1], "cite", [part.start, part.end]);
       link.textContent = "[" + number + "]";

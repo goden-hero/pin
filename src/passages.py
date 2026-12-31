@@ -78,14 +78,17 @@ def spans(text):
             value = value[skip:]
         if not value:
             continue
-        if re.search(r":\n+(?:[-•*] )", value):
+        if len(value) <= 600 and re.search(r":\n+(?:[-•*] )", value):
             # A list is often meaningless without the sentence naming what it enumerates.
             yield start, start + len(value)
             continue
+        # Long PDF lists can include a whole page of prose. Keep the lead-in
+        # with its first item and split on sentences so it fits the prompt.
         # Do not split addresses or decimal numbers at their periods.
         begin = 0
         for stop in re.finditer(r'(?<=[.!?])\s+(?=[A-Z0-9])|\n(?=[-|•])', value):
-            if stop.start() - begin >= 65 and len(value) - stop.end() >= 30:
+            if (stop.start() - begin >= 65 and len(value) - stop.end() >= 30
+                    and not value[begin:stop.start()].rstrip().endswith(":")):
                 yield start + begin, start + stop.start()
                 begin = stop.end()
         yield start + begin, start + len(value)
