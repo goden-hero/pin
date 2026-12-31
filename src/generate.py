@@ -214,6 +214,8 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
         if parts:
             steps = [] if attached else explain.procedure(parts)
             selection = excerpt(hits[0], expand=False).text if attached else ""
+            excluded = set() if attached or steps else {
+                i for i, p in enumerate(parts, 1) if explain.other_subject(query, hits[p.source - 1], p)}
             prompt, schema = explain.request(question, previous, parts, depth, selection)
             try:
                 tag = models.chat_tag(models.tags(), model)
@@ -222,8 +224,19 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
                     options={"num_ctx": 8192, "num_predict": {"brief": 320, "detailed": 800,
                                                             "comprehensive": 1400}[depth],
                              "temperature": 0})
-                verified = explain.verified_sentences(response, parts, depth, query)
+                verified = explain.verified_sentences(response, parts, depth, query, excluded=excluded)
                 prose = explain.paragraphs(verified)
+                if not attached and not steps and not excluded:
+                    if direct := explain.explicit_answer(query, parts, prose, hits):
+                        models.selection_warning = "Showing the example from your notes for this question."
+                        yield direct
+                        return
+                    pair = explain.condition_and_result(query, parts, hits)
+                    if pair and not any(p.source == pair.source and p.end == pair.end
+                                        for item in prose for p in (item, *item.also)):
+                        models.selection_warning = "Showing the condition and its outcome together from your notes."
+                        yield pair
+                        return
                 if attached and not any(p.source == 1 and p.start == parts[0].start and p.end == parts[0].end
                                         for item in prose for p in (item, *item.also)):
                     prose = []
@@ -264,7 +277,8 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
             # to discard even direct matches.
             excerpts = organized([], selection_candidates(query, hits, depth), hits, depth)
             if not excerpts:
-                excerpts = explain.direct_excerpts(query, parts, depth)
+                excerpts = explain.direct_excerpts(query, [p for n, p in enumerate(parts, 1)
+                                                          if n not in excluded], depth, hits)
             if not excerpts:
                 models.selection_warning = reason + " Check the matching sources below."
                 return

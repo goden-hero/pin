@@ -4,8 +4,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from src.embeddings import Models
-from src.explain import (contextual, direct_excerpts, facts, paragraphs, request, supported,
-                         verified_sentences)
+from src.explain import (adjacent_span, condition_and_result, contextual, direct_excerpts,
+                         facts, other_subject, paragraphs, request, supported, verified_sentences)
 from src.passages import Evidence, candidates
 from src.research import numbered_parts
 from src.coverage import overview_key
@@ -115,3 +115,46 @@ class GroundingTests(TestCase):
         self.assertEqual([p.text for p in result], [text])
         self.assertEqual(result[0].text, hits[0]["text"][result[0].start:result[0].end])
         self.assertEqual(direct_excerpts("How do jets work?", candidates(hits), "brief"), [])
+
+    def test_inclusion_does_not_reverse_an_exclusion(self):
+        refs = [proof("The total mass is 50 kg, excluding the container.")]
+        self.assertTrue(supported("The total mass is 50 kg, excluding the container.", refs))
+        self.assertFalse(supported("The total mass is 50 kg, including the container.", refs))
+        self.assertFalse(supported("The total mass is 50 kg, which includes the container.", refs))
+
+    def test_measurements_require_evidence_for_the_quantity(self):
+        refs = [proof("The number of gears affected by the load can change.")]
+        self.assertFalse(supported("The length of the load is measured by the number of gears affected.", refs))
+
+    def test_distinguish_two_claims_in_one_sentence(self):
+        refs = [proof("Travel time depends on distance, but has nothing to do with the color of the vehicle.")]
+        self.assertTrue(supported("Travel time depends on distance.", refs))
+        self.assertFalse(supported("Travel time depends on the color of the vehicle.", refs))
+
+    def test_consecutive_citations_can_span_only_whitespace(self):
+        first = "If a clock loses power, its oscillator stops."
+        next_line = "It therefore stops keeping time."
+        text = first + "\n\n" + next_line
+        hits = [{"text": text}]
+        parts = candidates(hits)
+        pair = condition_and_result("What happens when a clock loses power?", parts, hits)
+        self.assertEqual(pair.text, text)
+        self.assertEqual((pair.start, pair.end), (0, len(text)))
+        self.assertIsNone(adjacent_span(parts[0], parts[1], [{"text": text.replace("\n\n", "xx")}]))
+        self.assertIsNone(adjacent_span(parts[0], proof(next_line, 2), hits))
+
+    def test_do_not_cross_to_a_sibling_section(self):
+        question = "Explain the first arrival problem."
+        hit = {"text": "First Arrival Problem\n\nA clock starts.\n\nSecond Arrival Problem\n\nIt stops."}
+        part = Evidence(1, hit["text"].index("It stops"), len(hit["text"]), "It stops.")
+        self.assertTrue(other_subject(question, hit, part))
+        self.assertFalse(other_subject("Compare the first and second arrival problem.", hit, part))
+        self.assertFalse(other_subject("Explain the second arrival problem.", hit, part))
+
+    def test_an_invalid_opening_can_leave_a_supported_comparison(self):
+        facts = [proof("The outer shell uses copper."), proof("The inner shell uses aluminum.", 2)]
+        response = {"sentences": [{"text": "All shells are made of gold.", "refs": [2]},
+                                  {"text": facts[0].text, "refs": [1]},
+                                  {"text": facts[1].text, "refs": [2]}]}
+        kept = verified_sentences(response, facts, "detailed", "Compare the inner and outer shell.")
+        self.assertEqual([p.summary for p in kept], [p.text for p in facts])

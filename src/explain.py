@@ -359,6 +359,7 @@ QUALIFIER = re.compile(r"\b(?:always|never|only|all|guarantee[ds]?|ensures?|guar
 def stems(value):
     words = set()
     value = re.sub(r"\bnon[-‑](?=[a-z])", "non", value, flags=re.I)
+    value = re.sub(r"\bknown\b", "know", value, flags=re.I)
     for word in re.findall(r"[^\W_]+", value.casefold()):
         if word in CONNECTORS:
             continue
@@ -480,6 +481,15 @@ def supported(sentence, references):
     source = evidence.casefold()
     if not consistent_pairs(sentence, references):
         return False
+    # A matching number does not make "includes" and "excludes" equivalent.
+    for action, opposite in (("includ", "exclud"), ("exclud", "includ")):
+        obj = re.search(r"\b" + action + r"(?:es?|ing|ed)\s+([^,;.]+)", sentence.casefold())
+        if obj and re.search(r"\b" + opposite + r"(?:es?|ing|ed)\s+(?:the )?"
+                             + re.escape(obj[1].removeprefix("the ")) + r"\b", source):
+            return False
+    measurement = re.search(r"\b(\w+) of .{1,65}?\b(?:is|are) measured by\b", sentence, re.I)
+    if measurement and not stems(measurement[1]) <= stems(source):
+        return False
     trigger = re.search(r"\breceives? (?:an? |the )?(\w+) and responds\b", sentence, re.I)
     if trigger and not stems(trigger[1]) <= stems(source):
         return False
@@ -542,7 +552,10 @@ def supported(sentence, references):
         return False
     if not NEGATION.search(sentence):
         for ref in references:
-            for clause in re.split(r"(?<=[.!?])\s+", ref.text):
+            for clause in CLAUSE.split(ref.text):
+                exclusion = re.search(r"\b(?:nothing to do with|independent of|regardless of)\s+(.+)", clause, re.I)
+                if exclusion and stems(exclusion[1]) and stems(exclusion[1]) <= words:
+                    return False
                 if NEGATION.search(clause) and len(words & stems(clause)) >= max(2, len(words) * .65):
                     return False
     # Require a contribution from each cited passage.
@@ -578,7 +591,7 @@ def prior_subject(text, cited, previous):
     """Resolve 'This X allows ...' only when the cited text supports the predicate."""
     if not previous or len(cited) >= 3 or facts(text) or NEGATION.search(text):
         return None
-    match = re.match(r"^This ([\w -]{2,40}?) (?:allows|enables|lets) (.+)", text)
+    match = re.match(r"^(?:This|The) ([\w -]{2,40}?) (?:allows|enables|lets) (.+)", text)
     if not match or not supported(match[2], cited):
         return None
     subject = stems(match[1])
@@ -598,12 +611,12 @@ DEPENDENT = re.compile(r"^(?:this|that|these|those|it|its|they|their|then|also|t
                        r"therefore|however|instead|as a result|for example|in contrast)\b", re.I)
 
 
-def verified_sentences(payload, parts, depth, question=""):
+def verified_sentences(payload, parts, depth, question="", *, excluded=()):
     """Bind each generated sentence to real, server-owned excerpts and reader offsets."""
     sentences = payload.get("sentences") if isinstance(payload, dict) else None
     if not isinstance(sentences, list) or not 1 <= len(sentences) <= LENGTH[depth][0]:
         return []
-    accepted = []
+    accepted, runs = [], []
     steps = procedure(parts)
     last = -1
     for index, item in enumerate(sentences):
@@ -611,24 +624,36 @@ def verified_sentences(payload, parts, depth, question=""):
             continue
         text, refs = item.get("text"), item.get("refs")
         if isinstance(text, str):
-            text = text.strip(" ")
+            text = re.sub(r";\s+(?:that|which|and)$", "", text.strip(" "), flags=re.I)
+            # A slice ending in "that" at a page break isn't a sentence.
+            if re.search(r"\b(?:that|and|or|which|but|the|of|to|with)$", text, re.I):
+                continue
             if text and text[-1].isalnum():
                 text += "."
         if (not isinstance(text, str) or not 12 <= len(text) <= 400 or not text.endswith((".", "!"))
                 or re.search(r"[\n\[\]{}<>#\x00-\x1f]|https?://", text)
                 or not isinstance(refs, list) or not 1 <= len(refs) <= 3
-                or any(type(n) is not int or not 1 <= n <= len(parts) for n in refs)):
+                or any(type(n) is not int or not 1 <= n <= len(parts) or n in excluded for n in refs)):
             continue
         evidence = [replace(parts[n-1], section="") for n in dict.fromkeys(refs)]
         if index != last + 1 and DEPENDENT.search(text):
             continue
         if not supported(text, evidence):
-            support = step_support(text, evidence, parts, steps)
-            if not support:
-                support = prior_subject(text, evidence, accepted[-1] if accepted else None)
-            if not support:
-                continue
-            evidence.append(replace(support, section=""))
+            support = step_support(text, evidence, parts, steps) if not excluded else None
+            if not support and last == index - 1:
+                for previous in reversed(accepted[-2:]):
+                    support = prior_subject(text, evidence, previous)
+                    if support:
+                        break
+            if support:
+                evidence.append(replace(support, section=""))
+            else:
+                # Remove an unsupported introductory purpose only when the
+                # remaining complete claim passes all normal checks itself.
+                tail = re.match(r"^To (?:get|obtain|understand) [^,]{1,65}, (.+)", text)
+                if not tail or not supported(tail[1], evidence):
+                    continue
+                text = tail[1][:1].upper() + tail[1][1:]
         words = stems(text)
         # Drop redundant references that add only a shared topic word.
         for part in evidence.copy():
@@ -636,6 +661,9 @@ def verified_sentences(payload, parts, depth, question=""):
             if rest and len(words & stems(part.text)) <= 1 and supported(text, rest):
                 evidence = rest
         accepted.append(replace(evidence[0], summary=text, also=tuple(evidence[1:])))
+        if not runs or index != last + 1:
+            runs.append([])
+        runs[-1].append(accepted[-1])
         last = index
     # A discarded introduction must not erase a complete, independently
     # cited answer. Never promote an orphan pronoun, consequence or list item.
@@ -644,6 +672,14 @@ def verified_sentences(payload, parts, depth, question=""):
         terms = stems(" ".join(query_terms(question)))
         if not terms or steps:
             return []
+        # Keep a verified explanation together when an introductory sentence
+        # was the only problem. Short follow-up sentences often name just one
+        # term in the question, but are well supported in their own right.
+        if len(runs) == 1 and len(accepted) >= 2 and not DEPENDENT.match(accepted[0].summary):
+            common = set.intersection(*(stems(p.summary) for p in accepted))
+            starts_answer = isinstance(sentences[0], dict) and accepted[0].summary == sentences[0].get("text")
+            if common & terms and (starts_answer or len(accepted) >= max(3, len(sentences)-1)):
+                return accepted
         required = min(len(terms), max(2, len(terms) * .45))
         independent = []
         for p in accepted:
@@ -656,16 +692,69 @@ def verified_sentences(payload, parts, depth, question=""):
     return accepted
 
 
-def direct_excerpts(question, parts, depth):
+def other_subject(question, hit, part):
+    """Detect a changed subject under a neighboring title in a converted lecture."""
+    if COMPARE.search(question) or part.header:
+        return False
+    # A short title may be merged into the start of the following paragraph.
+    prefix = hit["text"][:part.start]
+    titles = re.findall(r"(?m)^(?:#{1,6} )?([A-Z][a-z-]+) ([A-Z][a-z-]+ [A-Z][a-z-]+)\b", prefix)
+    if not titles:
+        return False
+    variant, topic = (v.casefold() for v in titles[-1])
+    qualifier = re.search(r"\b(\w+)\s+" + re.escape(topic) + r"\b", question, re.I)
+    return (qualifier is not None and qualifier[1].casefold() not in {"a", "an", "the", "this", "that"}
+            and variant not in question.casefold().split()
+            and not re.search(r"\b" + re.escape(topic) + r"\b", part.text, re.I))
+
+
+def condition_and_result(question, parts, hits):
+    """If the model loses a condition, cite its intact cause and effect together."""
+    if not re.search(r"\b(?:if|when)\b", question, re.I):
+        return None
+    terms = stems(question)
+    for condition, result in zip(parts, parts[1:]):
+        if (condition.source != result.source or result.end - condition.start > 500
+                or not re.match(r"^(?:if|when)\b", condition.text, re.I)
+                or not re.match(r"^(?:it |this |they )?(?:therefore|then|thus|consequently)\b", result.text, re.I)
+                or len(terms & stems(condition.text)) < 3):
+            continue
+        if pair := adjacent_span(condition, result, hits):
+            return pair
+    return None
+
+
+def adjacent_span(left, right, hits):
+    """Return exactly one citation only for uninterrupted text in a single chunk."""
+    if (left.source != right.source or not 0 <= right.start - left.end <= 6
+            or right.end - left.start > 650 or left.header or right.header):
+        return None
+    text = hits[left.source - 1]["text"]
+    if text[left.end:right.start].strip():
+        return None
+    return replace(left, end=right.end, text=text[left.start:right.end], section="")
+
+
+def direct_excerpts(question, parts, depth, hits=None):
     """Select a small, relevant source fallback without generating new claims."""
     terms = stems(" ".join(query_terms(question)))
+    names = stems(" ".join(IDENTIFIER.findall(question)))
     if not terms:
         return []
     ranked = []
-    for i, p in enumerate(parts):
+    if hits and depth != "brief":
+        # A self-contained comparison is more useful than two independently
+        # ranked lines. The contrasting clause must itself match the question.
+        for a, b in zip(parts, parts[1:]):
+            if (re.match(r"^(?:however, if|in contrast,|on the other hand,)", b.text, re.I)
+                    and len(stems(a.text) & terms) >= 3 and len(stems(b.text) & terms) >= 3
+                    and b.text.endswith(".") and (pair := adjacent_span(a, b, hits))):
+                return [pair]
+    for p in parts:
         text = p.text.strip()
         if (NOISE.search(text) or text.endswith(("?", ":", ",")) or text[0].islower() or
                 re.match(r"^(?:now you might|you may|for these reasons|also suppose|let.s suppose)\b", text, re.I)
+                or re.search(r"\b(?:in this lab|find a combination|homework|exercise \d+)\b", text, re.I)
                 or ("|" in text and not p.header) or
                 len(text.split()) < 5 or (len(text) > 150 and text[-1] not in ".!)|")):
             continue
@@ -673,20 +762,49 @@ def direct_excerpts(question, parts, depth):
         if not words:
             continue
         score = 4 * len(words) + 2 / p.source - 3 * bool(DEPENDENT.match(text))
+        score += 5 * len(words & names)
+        score += 6 * bool(re.search(r"\b(?:(?:is|are) used to|allows?|identif(?:y|ies)|"
+                                    r"resolves?|depends on|refers to|is defined as)\b", text, re.I))
+        score += 6 * bool(re.search(r"\b(?:is|are) used to\b", text, re.I))
+        score -= 7 * bool(re.search(r"\b(?:were to|instead of|unrelated|might be wondering)\b", text, re.I))
+        score -= 8 * bool(re.search(r"\b(?:for example|discussed in|in this case|note that|"
+                                    r"let.s walk|see section|we.ll|in figure)\b", text, re.I))
+        score -= 4 * bool(re.match(r"^\d+[.)] ", text))
         score += 4 * bool(re.search(r"\b(?:because|therefore|as a result|in order to|so that|when|if)\b", text, re.I))
         score += 2 * bool(MECHANISM.search(text))
         if re.search(r"\b(?:how many|how much|how large|size|length|maximum|minimum)\b", question, re.I):
             score += 5 * bool(MEASURE.search(text))
-        ranked.append((score, i, words, p))
+        ranked.append((score, words, p))
     chosen, covered = [], set()
-    for _, _, words, p in sorted(ranked, key=lambda row: -row[0]):
+    for _, words, p in sorted(ranked, key=lambda row: -row[0]):
         if chosen and (not words - covered or DEPENDENT.match(p.text)):
+            continue
+        if chosen and p.source != chosen[0].source and len(words & covered) < 2:
+            continue
+        if chosen and names & covered and not names & words:
             continue
         chosen.append(replace(p, section=""))
         covered.update(words)
         if len(chosen) == (1 if depth == "brief" else 2):
             break
     return chosen
+
+
+def explicit_answer(question, parts, prose, hits):
+    """Prefer a source's explicit choice over a draft that omits the condition."""
+    match = re.match(r"^if (.+?),\s+(?:whose|which|what) (.+)", question, re.I)
+    if not match or not prose:
+        return None
+    premise = stems(" ".join(query_terms(match[1])))
+    if not premise or premise <= stems(" ".join(p.summary for p in prose)):
+        return None
+    requested = stems(" ".join(query_terms(match[2])))
+    for before, p in zip(parts, parts[1:]):
+        choice = re.search(r"\b(?:appropriate|correct|right|required) (.{2,60}?) (?:is|would be) ", p.text, re.I)
+        if (choice and len(stems(choice[1]) & requested) >= 2 and premise & stems(before.text)
+                and (pair := adjacent_span(before, p, hits))):
+            return pair
+    return None
 
 
 def repetition_key(text):
