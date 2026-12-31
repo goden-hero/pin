@@ -144,7 +144,7 @@ def expand_variants(path, question, hits, scope, depth):
     return list(result.values())
 
 
-def reading(hits, depth):
+def reading(hits, depth, *, overview_first=False):
     """Read whole named sections or the paragraphs explaining a matched term."""
     parts = []
     for source, hit in enumerate(hits, 1):
@@ -179,4 +179,16 @@ def reading(hits, depth):
     grouped = {}
     for part in dict.fromkeys(parts):
         grouped.setdefault(part.section, []).append(part)
+    if overview_first and "Variants" in grouped:
+        # Give each named option a chance to appear before a long section's
+        # secondary details. Keep each passage intact at its original offset.
+        names = {label[1] for p in grouped["Variants"] for label in LABEL.finditer(p.text)}
+        first, details = [], []
+        for section, group in grouped.items():
+            if section in names:
+                first.append(group[0])
+                details.extend(group[1:])
+            else:
+                first.extend(group)
+        return first + details
     return [part for group in grouped.values() for part in group]

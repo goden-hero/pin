@@ -129,12 +129,12 @@ def named_steps(choices, hits, terms):
     return result
 
 
-def prepare(question, choices, depth, hits=None, *, attached=True):
+def prepare(question, choices, depth, hits=None, *, attached=True, simple=False):
     """Reserve the main facts, then add nearby sentences explaining how and why."""
     if attached and hits and hits[0].get("anchor"):
         return focused(question, choices, depth, hits)
     if hits and hits[0].get("reading"):
-        return reading(hits, depth)
+        return reading(hits, depth, overview_first=simple)
     terms = set(query_terms(question))
     roots = stems(" ".join(terms))
     reserved = [p for p in choices if p.section]

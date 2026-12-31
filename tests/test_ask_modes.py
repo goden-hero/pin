@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import main
 from src.ask import ask_options
 from src.embeddings import Cancelled, ModelError, Models
+from src.explain import prepare
 from src.server import Handler, StudyApp
 
 
@@ -73,6 +74,22 @@ class AskModeTests(TestCase):
         self.assertEqual([e["summary"] for e in events if e["type"] == "evidence"], [SIMPLE])
         proof = events[1]
         self.assertEqual(proof["text"], PASSAGE[proof["start"]:proof["end"]])
+
+    def test_simple_reads_each_named_option_before_deeper_details_without_losing_spans(self):
+        listing = "Spring XYZ Mount\nMagnetic XYZ Mount\nFixed XYZ Mount"
+        hits = [dict(text=listing, reading=[("Variants", 0, len(listing))])]
+        for name in ("Spring", "Magnetic", "Fixed"):
+            heading = f"## {name} Mount"
+            text = (heading + f"\n\nThe {name} mount holds the lens in place.\n\n"
+                    "The housing is designed to keep the lens centered.")
+            hits.append(dict(text=text, reading=[(name, 0, len(heading))]))
+        regular = prepare("Explain XYZ mounts", [], "detailed", hits)
+        simple = prepare("Explain XYZ mounts", [], "detailed", hits, simple=True)
+        self.assertEqual([p.section for p in simple[:4]], ["Variants", "Spring", "Magnetic", "Fixed"])
+        self.assertEqual(len(simple), 7)
+        self.assertCountEqual(simple, regular)
+        for p in simple:
+            self.assertEqual(p.text, hits[p.source - 1]["text"][p.start:p.end])
 
     def test_simple_never_passes_off_quotes_or_unsupported_claims_as_a_rewrite(self):
         for draft in (PASSAGE, "The relay has a 900 volt copper coil."):

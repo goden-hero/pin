@@ -321,7 +321,7 @@ def evidence_stream(models, question, hits, previous="", model="", depth="detail
         # A web result is already a self-contained snippet. Keep its complete
         # text and offsets, including things a lecture parser would skip.
         parts = ([Evidence(n, 0, len(hit["text"]), hit["text"]) for n, hit in enumerate(hits, 1)]
-                 if web else explain.prepare(query, candidates(hits), depth, hits))
+                 if web else explain.prepare(query, candidates(hits), depth, hits, simple=simple))
         if parts:
             steps = [] if attached or web else explain.procedure(parts)
             excluded = set() if attached or steps else {
