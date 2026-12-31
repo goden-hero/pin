@@ -1,15 +1,19 @@
 """Check retrieval, evidence coverage and exact reader offsets on the local index."""
 import argparse
+from dataclasses import replace
 from html import unescape
+import json
 from itertools import groupby
 import re
 from statistics import median
 
-from src.chunker import chunk_sections
+from src.anchor import resolve
+from src.chunker import MAX_CHARS, chunk_sections
+from src.context import estimate
 from src.database import DB_PATH, connect, summary
 from src.embeddings import Models
 from src.explain import prepare as explanation_evidence
-from src.generate import candidates, complete_list, organized, selection_candidates
+from src.generate import candidates, complete_list, evidence_stream, organized, selection_candidates
 from src.glossary import glossary
 from src.reader import read_lecture, render
 from src.research import research
@@ -49,6 +53,7 @@ def audit():
     if not DB_PATH.is_file():
         raise SystemExit("Run main.py index first.")
     documents = chunks = spans = 0
+    cross_page = None
     with connect(DB_PATH) as db:
         rows = db.execute("SELECT id,doc,body AS text FROM chunks ORDER BY doc,id")
         for _, group in groupby(rows, key=lambda row: row["doc"]):
@@ -58,6 +63,13 @@ def audit():
             documents += 1
             text = "\n\n".join(page.text for page in doc.pages if page.text)
             render(doc, key)
+            if cross_page is None:
+                pages = [p for p in doc.pages if p.text and p.number]
+                if len(pages) >= 2 and len(text) > MAX_CHARS:
+                    end = next((p.start + len(p.text) for p in pages[1:] if
+                                p.start + len(p.text) - pages[0].start > MAX_CHARS), None)
+                    if end:
+                        cross_page = key, pages[0].start, end, text[pages[0].start:end]
             if text[doc.start:doc.end] != indexed[0]["text"]:
                 raise SystemExit(f"Reader offset mismatch for chunk {key}")
             # Walk the source and its index together, checking every chunk in order.
@@ -71,6 +83,16 @@ def audit():
                         raise SystemExit(f"Evidence offset mismatch for chunk {row['id']}")
                     spans += 1
     print(f"Checked {documents} notes · {chunks} chunks · {spans} candidate excerpts")
+
+    if cross_page:
+        key, start, end, expected = cross_page
+        anchored = resolve(DB_PATH, f"{key}/{start}/{end}", ("", "", ""))
+        linked = read_lecture(DB_PATH, anchored["id"], *anchored["anchor"])
+        if (linked.text[linked.start:linked.end] != expected or
+                anchored["text"][slice(*anchored["anchor"])] != expected):
+            raise SystemExit("Cross-page selection offset mismatch")
+        render(linked, anchored["id"])
+        print(f"Checked a {end-start:,}-character cross-page reader selection")
 
     def check_link(hit, expected):
         key = hit["id"]
@@ -97,18 +119,46 @@ def audit():
                            use_vectors=False, thinking=False)
         return result["hits"], selection_candidates(question, result["hits"])
 
+    class PromptAudit:
+        """Inspect the actual input windows offline, including batch-local IDs."""
+        def __init__(self):
+            self.calls = 0
+            self.inputs = []
+
+        def tags(self):
+            return {}
+
+        def chat_tag(self, tags, model):
+            return "audit"
+
+        def chat_json(self, *, messages, options, **kwargs):
+            self.calls += 1
+            if estimate(messages) + options["num_predict"] > options["num_ctx"]:
+                raise SystemExit("Prompt exceeds context budget")
+            body = json.loads(messages[-1]["content"])
+            if "evidence" in body:
+                rows = body["evidence"]
+            else:
+                rows = [r for note in body["notes"] for r in note["passages"]]
+            if [row["id"] for row in rows] != list(range(1, len(rows) + 1)):
+                raise SystemExit("Evidence IDs do not match their model window")
+            self.inputs.extend(row["text"] for row in rows)
+            return {"sentences": [], "passages": []}
+
     missed, sizes, prose_missed = [], [], []
+    windows = 0
     for question, pattern in CASES + MORE_CASES:
-        sources, choices = prepare(question)
+        sources_, choices = prepare(question)
         sizes.append(len(choices))
-        if not any(re.search(pattern, part.text, re.I | re.S) for part in choices):
-            missed.append(question)
-        pack = explanation_evidence(question, candidates(sources), "detailed", sources)
-        if not any(re.search(pattern, part.text, re.I | re.S) for part in pack):
-            prose_missed.append(question)
-    print(f"Expected evidence in {len(sizes)-len(missed)}/{len(sizes)} prompts · "
-          f"Median {median(sizes):g} candidate excerpts")
-    print(f"Expected evidence in {len(sizes)-len(prose_missed)}/{len(sizes)} explanation prompts")
+        for style, failures in (("quotes", missed), ("explain", prose_missed)):
+            audit_model = PromptAudit()
+            list(evidence_stream(audit_model, question, sources_, style=style))
+            windows += audit_model.calls
+            if not any(re.search(pattern, text, re.I | re.S) for text in audit_model.inputs):
+                failures.append(question)
+    print(f"Checked {windows} model input windows · Median {median(sizes):g} candidate excerpts")
+    print(f"Expected evidence for {len(sizes)-len(missed)}/{len(sizes)} quote selections")
+    print(f"Expected evidence for {len(sizes)-len(prose_missed)}/{len(sizes)} explanations")
     missed.extend(prose_missed)
     question = "What are the seven layers of the OSI model?"
     hits, choices = prepare(question)
@@ -142,9 +192,18 @@ def audit():
     if (not all(term in frame_text for term in ("sending adapter", "destination mac", "receiving adapter"))
             or len({hits[p.source-1]["path"] for p in flow}) < 2):
         missed.append("Ethernet sender, switch and receiver")
-    for part in flow:
-        key = hits[part.source - 1]["id"]
-        render(read_lecture(DB_PATH, key, part.start, part.end), key)
+    # Check every expanded offset against its note. Render endpoints of
+    # each group, avoiding hundreds of redundant full-book HTML documents.
+    for source, group in groupby(flow, key=lambda p: p.source):
+        parts = list(group)
+        key = hits[source - 1]["id"]
+        doc = read_lecture(DB_PATH, key)
+        text = doc.text
+        for part in parts:
+            if text[doc.start + part.start:doc.start + part.end] != part.text:
+                raise SystemExit("Expanded passage offset mismatch")
+        for part in {parts[0], parts[-1]}:
+            render(replace(doc, start=doc.start + part.start, end=doc.start + part.end), key)
     print(f"Ethernet walkthrough · {len(flow)} linked excerpts")
     for word, value in (("minimum", "64 bytes"), ("maximum", "1518 bytes")):
         question = f"What is the {word} Ethernet frame length?"
