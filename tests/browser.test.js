@@ -135,7 +135,7 @@ async function browser(storage, planner = "qwen3:4b", tab = new Map(), subjects 
     }}));
   };
   const scope = vm.createContext({
-    document, fetch, navigator: {}, AbortController, TextDecoderStream, Option: Element, DOMParser,
+    document, fetch, navigator: {}, AbortController, TextDecoderStream, Option: Element, DOMParser, URL,
     window, confirm: () => true,
     sessionStorage: {getItem: key => tab.get(key), setItem: (key, value) => tab.set(key, value)},
     localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
@@ -865,4 +865,111 @@ test("a long cross-block reader selection keeps canonical Unicode offsets and re
   replies.push([sources, proof, {type: "done"}]);
   await el.composer.onsubmit({preventDefault() {}});
   assert.equal(requests.at(-1).anchor, "12/202/1603");
+});
+
+test("Simplify makes a fresh simple ask and preserves the draft and earlier context", async () => {
+  const {el, ask, requests, replies} = await browser(new Map());
+  await ask([sources, proof]);
+  replies.push([sources, proof, {type: "done"}]);
+  el.question.value = "How is that used?";
+  await el.composer.onsubmit({preventDefault() {}});
+  const original = requests.at(-1);
+  el.question.value = "Unsent follow-up draft";
+  const response = [{...sources, simple: true}, {...proof, paragraph: 1, summary: "Simple wording."}, {type: "done"}];
+  replies.push(response);
+  const simplify = el.turns.all().filter(node => node.title === "Simplify this answer").at(-1);
+  assert.ok(simplify && !simplify.hidden);
+  await simplify.onclick();
+  assert.equal(requests.at(-1).question, original.question);
+  assert.equal(requests.at(-1).previous, original.previous);
+  assert.equal(requests.at(-1).style, "simple");
+  assert.equal(el.question.value, "Unsent follow-up draft");
+  assert.ok(el.turns.all().some(node => node.className === "explanation" && node.children.includes("Simple wording.")));
+  replies.push(response);
+  await el.turns.all().filter(node => node.title === "Ask again with the current settings").at(-1).onclick();
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests.at(-1), requests.at(-2));
+});
+
+test("a web command with an attached note stays in the composer until the passage is removed", async () => {
+  const {el, ask, requests, lookups} = await browser(new Map());
+  await ask([sources, proof]);
+  const opening = el.turns.querySelector("a.cite").click();
+  lookups[0].reply(proof.text);
+  await opening;
+  el.askPassage.onclick();
+  el.question.value = "@websearch Is this correct?";
+  el.question.oninput();
+  await el.composer.onsubmit({preventDefault() {}});
+  assert.equal(requests.length, 1);
+  assert.equal(el.attachment.hidden, false);
+  assert.equal(el.question.value, "@websearch Is this correct?");
+  assert.match(el.composer.querySelector("p.composer-hints").textContent, /Remove the reader passage/);
+});
+
+test("web prefixes are combinable, isolated from local scope and retained as safe external citations", async () => {
+  const storage = new Map();
+  const {el, requests, replies, reload} = await browser(storage);
+  replies.push([sources, proof, {type: "done"}]);
+  el.question.value = "Explain routing";
+  await el.composer.onsubmit({preventDefault() {}});
+  const webHit = {id: "web:https://example.org/route", title: "Route details", url: "https://example.org/route",
+    location: "example.org", text: "Route details.", highlight: [0, 13]};
+  const webProof = {type: "evidence", source: 1, start: 0, end: 14, text: "Route details.",
+    paragraph: 1, summary: "A web explanation."};
+  replies.push([{type: "sources", mode: "Web", ms: 8, hits: [webHit], web: true, simple: true},
+    webProof, {type: "done"}]);
+  const prompt = "@SiMpLe @WeBsArCh Explain this route";
+  el.question.value = prompt;
+  await el.composer.onsubmit({preventDefault() {}});
+  assert.equal(requests.at(-1).question, prompt);
+  assert.equal(requests.at(-1).previous, "");
+  assert.equal(requests.at(-1).subject, "");
+  assert.equal(requests.at(-1).unit, "");
+  assert.equal(requests.at(-1).collection, "");
+  assert.equal(requests.at(-1).anchor, "");
+  assert.equal(requests.at(-1).style, "simple");
+  assert.equal(requests.at(-1).thinking, false);
+  const citation = el.turns.all().find(node => node.className === "cite" && node.href === webHit.url);
+  assert.equal(citation.href, webHit.url);
+  assert.equal(citation.target, "_blank");
+  assert.equal(citation.rel, "noopener noreferrer");
+  assert.ok(storage.get(storeKey).includes(webHit.url));
+  const restored = await reload();
+  assert.equal(restored.requests.length, 0);
+  assert.ok(restored.el.turns.all().some(node => node.className === "proof" && node.href === webHit.url));
+  const flashcardButtons = el.turns.all().filter(node => node.title === "Make a flashcard");
+  flashcardButtons.at(-1).onclick();
+  el.cardContent.querySelector("textarea").value = "What does this web source say?";
+  byTitle(el.cardContent, "Save card").onclick();
+  assert.ok(storage.get("folio.cards.v1").includes(webHit.url));
+
+  replies.push([sources, proof, {type: "done"}]);
+  el.question.value = "What about the next step?";
+  await el.composer.onsubmit({preventDefault() {}});
+  assert.equal(requests.at(-1).previous, "");
+  assert.equal(requests.at(-1).style, "explain");
+  replies.push([{type: "sources", mode: "Web", ms: 3, hits: [], web: true}, {type: "done"}]);
+  el.question.value = "@WEBSEARCH   ";
+  await el.composer.onsubmit({preventDefault() {}});
+  assert.equal(requests.at(-1).question, "@WEBSEARCH");
+  assert.equal(requests.at(-1).previous, "");
+});
+
+test("restored unsafe web citations are inert", async () => {
+  const unsafe = {id: "web:javascript:alert(1)", url: "javascript:alert(1)", title: "Unsafe",
+    text: "Unsafe source."};
+  const credentials = {id: "web:https://user:pass@example.org/", url: "https://user:pass@example.org/",
+    title: "Credentials", text: "Credential source."};
+  const turn = {question: "What happened?", mode: "ask", hits: [unsafe, credentials],
+    answer: "See [1] and [2].", evidence: []};
+  const store = new Map([[storeKey, JSON.stringify([{subject: "", unit: "", collection: "", turns: [turn]}])]]);
+  const {el, open} = await browser(store);
+  open();
+  const citation = el.turns.all().find(node => node.className === "cite");
+  assert.ok(citation);
+  assert.equal(citation.href, undefined);
+  const unsafeLinks = el.turns.all().filter(node => node.className === "cite");
+  assert.equal(unsafeLinks.length, 2);
+  assert.ok(unsafeLinks.every(link => link.href === undefined));
 });

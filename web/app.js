@@ -11,12 +11,30 @@ let subject = "", mode = "ask", exact = false;
 let onScopeChange = () => {};
 let pendingAnchor = null;
 const defaultAsk = "Ask anything about your notes…";
+const prefixHelp = "Start with @simple for plain language or @websearch for web sources.";
+const askHints = element("p", "composer-hints", prefixHelp);
+askHints.setAttribute("aria-live", "polite");
+$("composer").append(askHints);
+function askPrefixFlags(question) {
+  const prefix = question.match(/^(?:(?:@simple|@websearch|@websarch)(?:\s+|$))+/i)?.[0] || "";
+  return {simple: /@simple\b/i.test(prefix), web: /@websearch\b|@websarch\b/i.test(prefix)};
+}
+function updateAskHint() {
+  askHints.hidden = mode !== "ask";
+  let hint = prefixHelp;
+  if (mode === "ask" && askPrefixFlags($("question").value.trim()).web) {
+    hint = pendingAnchor ? "Remove the reader passage before searching the web." :
+      "Only this question goes to Ollama web search. Keep private details out of it.";
+  }
+  if (askHints.textContent !== hint) askHints.textContent = hint;
+}
 function attachPassage(anchor) {
   pendingAnchor = anchor;
   $("attachment").hidden = !anchor;
   $("anchorTitle").textContent = anchor?.title || "";
   $("anchorText").textContent = anchor?.text || "";
   if (mode === "ask") $("question").placeholder = anchor ? "Ask about this passage, or send to explain it…" : defaultAsk;
+  updateAskHint();
 }
 $("removeAnchor").onclick = () => { attachPassage(null); $("question").focus(); };
 const modelNames = {"mistral:7b": "Mistral 7B", "llama3.1:8b": "Llama 3.1 8B"};
@@ -115,12 +133,12 @@ function notice(text) {
 function compactHits(turn) {
   // Keep citation targets and search previews, without the full retrieved notes.
   return turn.hits.map(hit => {
-    const {id, title, subject, unit, collection, location, heading, highlight} = hit;
+    const {id, title, subject, unit, collection, location, heading, highlight, url} = hit;
     let preview = hit.preview;
     if (turn.mode === "search" && hit.text) {
       preview = highlight ? Array.from(hit.text).slice(...highlight).join("") : hit.text;
     }
-    return {id, title, subject, unit, collection, location, heading, highlight, preview};
+    return {id, title, subject, unit, collection, location, heading, highlight, preview, url};
   });
 }
 function saveTurn(chat, turn) {
@@ -283,8 +301,27 @@ function sourceInfo(hit) {
   return [subjects.length > 1 && hit.subject, hit.unit && "Unit " + hit.unit,
     hit.location || hit.heading, hit.collection].filter(Boolean).join(" · ");
 }
+function safeExternalUrl(value) {
+  if (typeof value !== "string" || !/^https?:\/\//i.test(value) || /[\s\\]/.test(value)) return "";
+  try {
+    const url = new URL(value);
+    if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) return url.href;
+  } catch {}
+  return "";
+}
 function readerLink(hit, css, range) {
   const link = element("a", css);
+  if (hit.url !== undefined || typeof hit.id === "string" && hit.id.startsWith("web:")) {
+    const fallback = typeof hit.id === "string" && hit.id.startsWith("web:") ? hit.id.slice(4) : "";
+    const url = safeExternalUrl(hit.url || fallback);
+    if (!url) return element("span", css);
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.title = "Open website in a new tab · " + new URL(url).hostname;
+    link.setAttribute("aria-label", link.title);
+    return link;
+  }
   link.href = "/read/" + Number(hit.id) + (range ? "/" + range.map(Number).join("/") : "") + "#evidence";
   link.title = "Read " + [hit.title, sourceInfo(hit)].filter(Boolean).join(" · ");
   link.onclick = event => {
@@ -473,7 +510,7 @@ function drawTurn(turn) {
   const save = button("", "Make a flashcard", () => editCard(turn));
   save.append(icon("cards"), "Flashcard");
   const search = turn.mode === "search";
-  const repeat = turn.style === "explain";
+  const repeat = turn.style === "explain" || turn.style === "simple";
   const explain = button("", search ? "Search again" : repeat ? "Ask again with the current settings" :
     "Explain this question using the current settings", () => {
     if (controller) return;
@@ -482,7 +519,13 @@ function drawTurn(turn) {
     return submit(null, turn);
   });
   explain.append(icon("refresh"), search ? "Search again" : repeat ? "Ask again" : "Explain");
-  label.append(explain, save, copy);
+  const simplify = button("", "Simplify this answer", () => {
+    if (controller) return;
+    setMode("ask");
+    return submit(null, turn, true);
+  });
+  simplify.append(icon("message"), "Simplify");
+  label.append(explain, simplify, save, copy);
   const body = element("div", "response");
   const loading = element("div", "loading");
   loading.setAttribute("role", "status");
@@ -499,13 +542,16 @@ function drawTurn(turn) {
   let displayed, displayedHits, rendered = 0;
   return function update(progress = "") {
     const thread = $("thread");
-    answerLabel.textContent = turn.mode === "search" ? "Search results" : turn.lookup ? "From your glossary" :
+    answerLabel.textContent = turn.web ? turn.simple ? "Simple web answer" : "Web answer" :
+      turn.mode === "search" ? "Search results" : turn.lookup ? "From your glossary" :
+      turn.simple ? "Simple explanation · from your notes" :
       turn.model ? "From your notes · " + modelNames[turn.model] :
         (turn.evidence ? "From your notes" : "Earlier answer · Mistral 7B");
     const autoScroll = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 100;
     copy.hidden = !turn.answer || Boolean(progress);
     save.hidden = !turn.evidence?.length || Boolean(progress);
     explain.hidden = Boolean(progress) || (!turn.warning && (search || turn.lookup || !turn.answer));
+    simplify.hidden = Boolean(progress) || search || turn.lookup || turn.simple || !turn.answer;
     body.hidden = !turn.answer;
     if (turn.evidence?.length) {
       while (rendered < turn.evidence.length) appendEvidence(body, turn, rendered++);
@@ -519,7 +565,7 @@ function drawTurn(turn) {
       displayedHits = turn.hits;
       const prose = turn.evidence?.[0]?.paragraph;
       const passages = prose ? originalPassages(turn) : [];
-      const title = prose ? "Sources" : displayed ? "Cited passages" : turn.hits.length ? "Retrieved sources" : "No matching passages";
+      const title = turn.web ? "Web snippets" : prose ? "Sources" : displayed ? "Cited passages" : turn.hits.length ? "Retrieved sources" : "No matching passages";
       results.replaceChildren(element("div", "source-title", title + " · " + turn.retrieval));
       if (turn.glossary?.length) {
         const terms = element("div", "related-terms");
@@ -530,7 +576,8 @@ function drawTurn(turn) {
       const more = element("div", "sources");
       if (prose) {
         const quotes = element("details", "proofs");
-        quotes.append(element("summary", "", "Exact passages (" + passages.length + ")"));
+        const label = turn.web ? "Cited web snippets" : "Exact passages";
+        quotes.append(element("summary", "", label + " (" + passages.length + ")"));
         passages.forEach((part, index) => {
           const hit = turn.hits[part.source - 1];
           const link = readerLink(hit, "proof", [part.start, part.end]);
@@ -552,7 +599,7 @@ function drawTurn(turn) {
           const preview = hit.preview ?? (range ? Array.from(hit.text).slice(...range).join("") : hit.text);
           info.append(element("p", "preview", preview));
         }
-        info.append(element("span", "open", proof ? "Read cited passage ↗" : "Open full note ↗"));
+        info.append(element("span", "open", hit.url ? "Open website ↗" : proof ? "Read cited passage ↗" : "Open full note ↗"));
         if (!prose) card.append(element("span", "cite", String(index + 1)));
         card.append(info);
         const extra = !proof && turn.mode === "ask" && (displayed || index >= 2);
@@ -612,6 +659,7 @@ function setMode(value) {
     exact ? "Find these exact words in your notes…" : "Type a topic to jump to a lecture or press Enter to search…";
   drawExamples();
   scheduleQuick();
+  updateAskHint();
   $("question").focus();
 }
 function working(busy) {
@@ -619,20 +667,29 @@ function working(busy) {
   $("send").title = busy ? "Stop answer" : "Send question";
   $("send").setAttribute("aria-label", $("send").title);
 }
-async function submit(event, earlier = null) {
+async function submit(event, earlier = null, simplify = false) {
   event?.preventDefault();
   if (controller) { controller.abort(); return; }
   const attachment = earlier ? earlier.attachment : pendingAnchor;
   const question = earlier ? earlier.question : $("question").value.trim() ||
     (attachment ? "Explain this passage in simple terms." : "");
   if (!question) { $("question").focus(); return; }
+  const flags = mode === "ask" ? askPrefixFlags(question.trim()) : {};
+  const web = Boolean(flags.web);
+  const simple = Boolean(simplify || flags.simple || earlier?.style === "simple");
+  if (web && attachment) {
+    updateAskHint();
+    $("question").focus();
+    return;
+  }
   clearQuick();
   const unit = $("unit").value, collection = $("collection").value;
   if (!current) current = {id: historyId(), subject, unit, collection, turns: []};
   const chat = current;
   const pos = earlier ? chat.turns.indexOf(earlier) : chat.turns.length;
-  const previous = attachment ? "" : earlier?.previous ?? chat.turns[pos - 1]?.question ?? "";
-  const turn = {id: historyId(), question, previous, mode, exact, attachment, style: "explain",
+  const prior = chat.turns[pos - 1];
+  const previous = web || attachment ? "" : earlier?.previous ?? (prior?.web ? "" : prior?.question ?? "");
+  const turn = {id: historyId(), question, previous, mode, exact, attachment, web, simple, style: simple ? "simple" : "explain",
     model: $("modelPicker").value, answer: "", hits: [], evidence: [], warning: ""};
   chat.turns.push(turn);
   chats = [chat, ...chats.filter(item => item !== chat)];
@@ -647,14 +704,15 @@ async function submit(event, earlier = null) {
   reading(true);
   if (!earlier) { $("question").value = ""; attachPassage(null); }
   const update = drawTurn(turn);
-  update("Searching your notes…");
+  update(web ? "Searching the web…" : "Searching your notes…");
   scrollDown();
   controller = new AbortController();
   working(true);
   try {
     const response = await post("query", {
-      question, subject, unit, collection, previous, anchor: attachment?.address || "", mode: mode === "search" && exact ? "exact" : mode, model: turn.model,
-      thinking: mode === "ask" && thinking && !$("thinking").disabled, depth, style: turn.style
+      question, subject: web ? "" : subject, unit: web ? "" : unit, collection: web ? "" : collection,
+      previous, anchor: web ? "" : attachment?.address || "", mode: mode === "search" && exact ? "exact" : mode,
+      model: turn.model, thinking: !web && mode === "ask" && thinking && !$("thinking").disabled, depth, style: turn.style
     }, controller.signal);
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "", complete = false, planning = "";
@@ -671,7 +729,13 @@ async function submit(event, earlier = null) {
           if (data.cached) {
             throw new Error("The server returned a stored answer. Restart folio.service and ask again.");
           }
+          if (web !== Boolean(data.web) || (simple && !data.simple)) {
+            throw new Error("This command needs the updated pin server. Restart folio.service and ask again.");
+          }
           turn.hits = data.hits;
+          turn.web = Boolean(data.web);
+          turn.simple = Boolean(data.simple) || turn.style === "simple";
+          if (data.simple) turn.style = "simple";
           turn.lookup = data.mode === "Glossary";
           turn.glossary = data.glossary || [];
           planning = data.planning || "";
@@ -747,7 +811,7 @@ $("sync").onclick = async () => {
   catch { notice("Could not refresh the library."); $("sync").disabled = false; }
 };
 $("composer").onsubmit = submit;
-$("question").oninput = scheduleQuick;
+$("question").oninput = () => { scheduleQuick(); updateAskHint(); };
 $("question").onkeydown = event => {
   if (event.isComposing) return;
   if (event.key === "Escape") clearQuick();

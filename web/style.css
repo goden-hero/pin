@@ -80,6 +80,7 @@ h1 { font: 500 clamp(35px, 3.7vw, 49px)/1.14 Georgia, "Times New Roman", serif;
 textarea { width: 100%; line-height: 1.55; padding: 2px 4px; font-size: 17px; resize: none; min-height: 68px;
   max-height: 145px; display: block; border: 0; outline: none; background: white; field-sizing: content; }
 textarea::placeholder { color: #848b83; }
+.composer-hints { margin: 10px 2px 0; color: #687369; font-size: 12px; line-height: 1.45; }
 .copy-buffer { position: fixed; left: -10000px; top: 0; width: 1px; height: 1px; opacity: 0; }
 .tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; }
 .modes { display: inline-flex; border-radius: 10px; padding: 3px; background: #f4f5f1; gap: 2px; }

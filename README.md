@@ -1,6 +1,6 @@
 # pin
 
-pin answers questions using local study notes. The browser and CLI share a searchable index built with Nomic embeddings. Qwen3 4B can plan follow-up searches. Llama 3.1 8B or Mistral 7B writes an explanation and identifies the supporting passages for each sentence.
+pin answers questions using local study notes by default. The browser and CLI share a searchable index built with Nomic embeddings. Qwen3 4B can plan follow-up searches. Llama 3.1 8B or Mistral 7B writes an explanation and identifies the supporting passages for each sentence. An explicit `@websearch` prefix lets you ask a standalone question using web sources.
 
 ## First run
 
@@ -48,6 +48,22 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765). Use `serve --port 8766` to 
 - Cards are saved only in this browser for the current site address. They remain after you delete a chat. Use **Delete** while reviewing to remove a card. Clearing site data also removes the deck. A saved card retains its original quotes if the underlying notes change, so its old reader links can expire.
 - Choosing a subject, unit or collection narrows every search, including follow-up searches. Changing filters starts a new chat. A follow-up can reuse the preceding question.
 - Use the refresh button at the bottom of the sidebar after editing notes. The app also scans on startup. Text search becomes available before embeddings finish.
+
+### Simplify an answer or search the web
+
+Use **Simplify** above an answer or start an Ask question with `@simple`. pin searches afresh and asks the local model to explain the idea in plain language. You can keep **Detailed** or **Comprehensive** depth. Click a citation to check the original wording. If the draft only copies passages or fails verification, pin tries once more. If that fails, the source cards stay available for inspection.
+
+| Type in Ask | What pin uses |
+| --- | --- |
+| `@simple Explain how a relay works` | Local notes, with a beginner-friendly explanation |
+| `@websearch How does a relay work?` | Web search snippets for this question |
+| `@websarch @simple How does a relay work?` | A simpler explanation of web results. Both spellings and either prefix order work. |
+
+Web search requires internet access, Ollama cloud features and a signed-in Ollama account. Run `ollama signin` on the host if prompted. pin uses the [local search route in Ollama 0.32.1](https://github.com/ollama/ollama/blob/v0.32.1/server/routes.go#L2010-L2029) to reach [Ollama web search](https://docs.ollama.com/api/web-search). The local route is experimental. Anyone with access to your pin server can use its web search allowance.
+
+Only the text you enter after the commands goes to the search provider. Leave private material out of that text. pin excludes earlier turns, note content and library filters, and blocks web requests with a reader passage attached. The local answer model reads the returned snippets. Check the quoted snippet under the answer and follow the citation to open the source site in a new tab. A snippet can omit important context or be out of date.
+
+**Ask again** and **Simplify** on a web answer repeat the web search. A new question without the web prefix uses your notes. The **Search** tab always searches the local index and treats prefixes as ordinary text.
 
 ### Read and write side by side
 
@@ -99,7 +115,7 @@ pin has no login. Anyone able to reach this port can read the notes, send querie
 - **Previous** and **Next** move between the distinct citations in an answer. Repeated citations to the same passage count once. Each move loads the lecture afresh.
 - Use the magnifying glass in the reader to **find text within the open lecture**. Enter and Shift+Enter move through matches. Ctrl+F or ⌘F opens this tool when the reader has focus. Escape closes it. **Highlight** returns to the original citation.
 - Select text in the reader, even across several pages, and click **Ask about this**. With no selection, pin uses the active find match or the cited highlight. The chosen passage appears above the question. Type a question or press Send to request a simple explanation. The × removes the passage. **Add quote** can insert the same material into your notebook.
-- Reader questions send a document reference and character offsets. The server looks up the text in the current index and checks that the source is unchanged and within the selected filters. A short selection includes its surrounding sentence when available. For longer selections, pin reads the passage in order across as many model requests as needed. The explanation must cite a selected span or pin shows the original selection. Use “quote directly” to return the entire selection verbatim.
+- Reader questions send a document reference and character offsets. The server looks up the text in the current index and checks that the source is unchanged and within the selected filters. A short selection includes its surrounding sentence when available. For longer selections, pin reads the passage in order across as many model requests as needed. The explanation must cite a selected span. Use “quote directly” to return the entire selection verbatim.
 
 Click any source card to open the full note. In Search, the highlighted passage is chosen by matching your search words. In Ask, each inline citation highlights the exact passage next to that citation. A source card with several citations opens the first one.
 
@@ -184,6 +200,8 @@ To reproduce the conversion from the matching PDF, install Poppler’s `pdftotex
 ```bash
 .env/bin/python main.py index
 .env/bin/python main.py ask "What is Ethernet?" --depth comprehensive
+.env/bin/python main.py ask "@simple How does a relay work?"
+.env/bin/python main.py ask "@websearch @simple How does a relay work?"
 .env/bin/python main.py ask "What is Ethernet?" --quotes
 .env/bin/python main.py ask "How does TCP slow start work?" --unit 4
 .env/bin/python main.py ask "What are the seven OSI layers?" --no-thinking
@@ -194,7 +212,7 @@ To reproduce the conversion from the matching PDF, install Poppler’s `pdftotex
 
 The CLI queries the saved snapshot. If the index is empty, the first question builds the text index. Run `index` to refresh the snapshot and resume embeddings. Use `index --lexical` for text-only indexing.
 
-The browser and CLI request explanations by default. For direct API requests, send `"style": "explain"` to `/api/query`. Use `"style": "quotes"` for the equivalent of `--quotes`. Requests without a style retain the old single-passage citation format for compatibility.
+The browser and CLI request explanations by default. For direct API requests, send `"style": "explain"` or `"style": "simple"` to `/api/query`. Use `"style": "quotes"` for the equivalent of `--quotes`. Ordinary note questions without a style retain the old single-passage citation format for compatibility.
 
 ## Retrieval and grounding
 
@@ -219,7 +237,7 @@ This design draws on [multi-stage document processing](https://aclanthology.org/
 ## Storage and fresh requests
 
 - SQLite holds the knowledge base in `data/study.sqlite3`. This includes document metadata, text chunks, full-text search terms and document embeddings. Refresh indexes changed files and removes deleted documents. Background indexing pauses between batches while answering.
-- pin has no application result cache. Every submission searches the current index. Semantic search embeds the question again and reads fresh document vectors. Each generated answer makes a fresh model request. Each reader request opens the source file again. Matching text can produce identical answers because generation uses zero temperature.
+- pin has no application result cache. Each question searches the current index or makes a fresh web search. Semantic search embeds the question again and reads fresh document vectors. Each generated answer makes a fresh model request. Each reader request opens the source file again. Matching text can produce identical answers because generation uses zero temperature.
 - pin sends `keep_alive=0` on embedding, planner and answer calls to ask Ollama to unload the model after each request. This can slow down indexing and repeated questions. Stopping a request closes the Ollama stream at the next response chunk. The time shown with sources measures retrieval.
 - Browser requests and server responses use `no-store`. The chat history lives in this browser for the current site address. Each tab remembers its open chat. History includes the text you submit, attached passages, answers and citation details. Clearing site data removes the history. Use **Delete chat** to remove a single conversation. If storage is full or blocked, pin warns you to copy the message before leaving.
 - Preferences, notebook drafts and explicitly saved flashcards are stored separately in this browser. Saving a notebook entry writes a file to the knowledge base.

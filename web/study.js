@@ -85,8 +85,8 @@ function action(text, run, primary = false) {
 function cardFrom(turn, question, parts) {
   const ids = [...new Set(parts.map(item => item.source))];
   const hits = ids.map(id => {
-    const {title, subject, unit, collection, location, heading, id: key} = turn.hits[id - 1];
-    return {title, subject, unit, collection, location, heading, id: key};
+    const {title, subject, unit, collection, location, heading, id: key, url} = turn.hits[id - 1];
+    return {title, subject, unit, collection, location, heading, id: key, url};
   });
   const evidence = parts.map(({source, text, start, end, header}) =>
     ({source: ids.indexOf(source) + 1, text, start, end, header}));
