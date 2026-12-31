@@ -8,6 +8,7 @@ import numpy as np
 from .database import connect, filters
 from .embeddings import ModelError
 from .glossary import glossary_entries, related, undot
+from .reader import StaleNote, indexed_offsets, read_lecture
 
 HIT_FIELDS = """c.id, d.subject, d.title, d.unit, d.collection, d.original, d.path,
                 c.heading, c.location, c.images, c.body AS text"""
@@ -114,6 +115,35 @@ def phrase_hits(path, phrase, *, subject="", unit="", collection="", limit=5, pr
                     break
             elif len(more) < limit:
                 more.append(item)
+        if not prefix and len(tokens) > 1 and len(hits) < limit:
+            # FTS phrases cannot span rows. Intersect the endpoint terms by
+            # document and verify the literal match on the reader's text.
+            rows = db.execute(f"""
+                SELECT c.doc, MIN(c.id) AS id FROM terms JOIN chunks c ON terms.rowid=c.id
+                JOIN documents d ON d.id=c.doc WHERE terms MATCH ? {where}
+                AND c.doc IN (SELECT c.doc FROM terms JOIN chunks c ON terms.rowid=c.id
+                              WHERE terms MATCH ?) GROUP BY c.doc ORDER BY MIN(c.id)""",
+                              [f'body:"{tokens[0]}"', *args, f'body:"{tokens[-1]}"'])
+            for row in rows:
+                if row["doc"] in docs:
+                    continue
+                try:
+                    lecture = read_lecture(path, row["id"])
+                    text = lecture.text
+                    match = pattern.search(text)
+                    if not match:
+                        continue
+                    offsets = indexed_offsets(db, row["id"], lecture.pages, text)
+                except StaleNote:
+                    continue
+                key = max(k for k, pos in offsets.items() if pos <= match.start())
+                origin = offsets[key]
+                item = db.execute(f"""SELECT {HIT_FIELDS} FROM chunks c
+                    JOIN documents d ON d.id=c.doc WHERE c.id=?""", (key,)).fetchone()
+                hits.append(dict(item, images=json.loads(item["images"]), text=text[origin:match.end()],
+                                 highlight=[match.start() - origin, match.end() - origin]))
+                if len(hits) == limit:
+                    break
     return (hits + more + fallback)[:limit]
 
 

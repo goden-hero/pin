@@ -36,7 +36,27 @@ class ReaderRangeTests(unittest.TestCase):
             self.assertGreater(len(resolved["text"]), 1250)
             anchored = read_lecture(db, resolved["id"], resolved["anchor"][0], resolved["anchor"][1])
             self.assertEqual(anchored.text[anchored.start:anchored.end], lecture.text[start:end])
-            self.assertIn("id=\"evidence\"", render(anchored, resolved["id"]))
+            self.assertIn('id="evidence"', render(anchored, resolved["id"]))
+            self.assertIn("<mark>Second page</mark>", render(anchored, resolved["id"]))
+
+    def test_exact_search_across_page_break_uses_the_real_source_range(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            notes = root / "notes"
+            notes.mkdir()
+            (notes / "pages.md").write_text("<!-- page: 1 -->😀 " + "A paragraph. " * 90 +
+                                            "amber compass<!-- page: 2 -->points north.")
+            db = root / "index"
+            initialize(db)
+            sync(db, [Subject("Lab", notes)])
+            phrase = "amber compass points north"
+            result = search(db, None, phrase, exact=True)
+            hit, = result["hits"]
+            expected = "amber compass\n\npoints north"
+            self.assertEqual(hit["text"][slice(*hit["highlight"])], expected)
+            doc = read_lecture(db, hit["id"], *hit["highlight"])
+            self.assertEqual(doc.text[doc.start:doc.end], expected)
+            self.assertFalse(search(db, None, phrase, exact=True, subject="Outside")["hits"])
 
 
 if __name__ == "__main__":
