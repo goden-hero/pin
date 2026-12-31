@@ -2,9 +2,10 @@
 
 const $ = id => document.getElementById(id);
 const main = document.querySelector("main");
-// Old conversations belong to the user. Only an explicit delete changes that archive.
+// History is for reading. Every submission still goes through /api/query.
 const archiveKey = "folio.chats.v1";
-const archived = new WeakMap();
+const activeKey = "pin.activeChat";
+const archived = new WeakSet();
 let subjects = [], chats = [], current = null, controller = null, statusTimer;
 let subject = "", mode = "ask", exact = false;
 let onScopeChange = () => {};
@@ -34,18 +35,56 @@ $("depth").onchange = () => {
 };
 try { preference = localStorage.getItem("folio.model") || ""; } catch {}
 try { thinking = localStorage.getItem("folio.thinking") !== "false"; } catch {}
-try {
+
+function historyId() {
+  // Plain HTTP on the LAN may not expose crypto.randomUUID.
+  return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+}
+function readArchive() {
   const saved = JSON.parse(localStorage.getItem(archiveKey) || "[]");
-  if (Array.isArray(saved)) {
-    chats = saved.filter(chat => Array.isArray(chat?.turns) && chat.turns.length &&
-      chat.turns.every(turn => typeof turn?.question === "string" && Array.isArray(turn.hits))).slice(0, 20);
-    chats = chats.map(original => {
-      const chat = {...original, turns: [...original.turns]};
-      archived.set(chat, original);
-      return chat;
-    });
+  if (!Array.isArray(saved)) throw new Error("Invalid chat history");
+  return saved;
+}
+function historyWarning(message) {
+  $("historyStatus").textContent = message;
+  notice(message);
+}
+function rememberChat() {
+  // Two tabs may be reading different conversations in the same archive.
+  try { sessionStorage.setItem(activeKey, current?.id || ""); }
+  catch { historyWarning("This tab cannot remember which chat is open."); }
+}
+function readableTurn(turn) {
+  if (typeof turn?.question !== "string" || !Array.isArray(turn.hits)) return false;
+  if (turn.hits.some(hit => hit?.id == null)) return false;
+  if (!turn.evidence) return true; // Older text answers have no separate quotations.
+  if (!Array.isArray(turn.evidence)) return false;
+  for (const item of turn.evidence) {
+    if (!item || !Array.isArray(item.also || [])) return false;
+    if ([item, ...(item.also || [])].some(part => !turn.hits[part?.source - 1])) return false;
   }
-} catch {}
+  return true;
+}
+function loadHistory() {
+  try {
+    const saved = readArchive();
+    chats = saved.filter(chat => Array.isArray(chat?.turns) && chat.turns.length && chat.turns.every(readableTurn));
+    // Give older conversations stable IDs without changing their messages.
+    let migrated = false;
+    for (const chat of chats) {
+      if (typeof chat.id !== "string" || !chat.id) { chat.id = historyId(); migrated = true; }
+      archived.add(chat);
+    }
+    if (migrated) localStorage.setItem(archiveKey, JSON.stringify(saved));
+  } catch {
+    historyWarning("Could not load chat history. Check browser storage before leaving.");
+  }
+  drawHistory();
+  let active;
+  try { active = sessionStorage.getItem(activeKey); } catch {}
+  const chat = chats.find(item => item.id === active);
+  if (chat) openChat(chat);
+}
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -74,31 +113,46 @@ function notice(text) {
   $("notice").hidden = !text;
 }
 function compactHits(turn) {
-  // The live response has already been checked against each retrieved chunk.
-  // For history, only the preview, display metadata and exact reader offsets are needed.
-  for (const hit of turn.hits) {
+  // Keep citation targets and search previews, without the full retrieved notes.
+  return turn.hits.map(hit => {
+    const {id, title, subject, unit, collection, location, heading, highlight} = hit;
+    let preview = hit.preview;
     if (turn.mode === "search" && hit.text) {
-      hit.preview = hit.highlight ? Array.from(hit.text).slice(...hit.highlight).join("") : hit.text;
+      preview = highlight ? Array.from(hit.text).slice(...highlight).join("") : hit.text;
     }
-    delete hit.text;
-    delete hit.path;
-    delete hit.images;
-    delete hit.original;
-    delete hit.focus;
+    return {id, title, subject, unit, collection, location, heading, highlight, preview};
+  });
+}
+function saveTurn(chat, turn) {
+  if (!chats.includes(chat)) return; // Deleted while the response was streaming.
+  try {
+    // Update just this turn so another tab's newer messages survive.
+    const saved = readArchive();
+    const index = saved.findIndex(item => item?.id === chat.id);
+    if (index < 0 && archived.has(chat)) {
+      historyWarning("This chat was removed in another tab. Start a new chat to save messages.");
+      return;
+    }
+    const record = index < 0 ? {...chat, turns: []} : saved[index];
+    const pos = record.turns.findIndex(item => item.id === turn.id);
+    if (pos < 0) {
+      record.turns.push(turn);
+      if (index >= 0) saved.splice(index, 1);
+      saved.unshift(record);
+    } else record.turns[pos] = turn;
+    localStorage.setItem(archiveKey, JSON.stringify(saved));
+    archived.add(chat);
+  } catch {
+    historyWarning("Could not save this message. Copy it before leaving and check browser storage.");
   }
 }
 function deleteChat(chat) {
   if (archived.has(chat)) {
     try {
-      const saved = JSON.parse(localStorage.getItem(archiveKey) || "[]");
-      const original = JSON.stringify(archived.get(chat));
-      const index = saved.findIndex(item => JSON.stringify(item) === original);
-      if (index >= 0) {
-        saved.splice(index, 1);
-        localStorage.setItem(archiveKey, JSON.stringify(saved));
-      }
+      const saved = readArchive().filter(item => item?.id !== chat.id);
+      localStorage.setItem(archiveKey, JSON.stringify(saved));
     } catch {
-      notice("Could not delete this older chat from browser storage.");
+      historyWarning("Could not delete this chat from browser storage.");
       return;
     }
   }
@@ -121,7 +175,7 @@ function drawHistory() {
 }
 function setOptions(id, values, label) {
   const select = $(id);
-  const selected = select.value;
+  const selected = current?.[id] ?? select.value;
   select.replaceChildren(new Option("All " + label, ""));
   for (const value of new Set(values)) {
     select.add(new Option(id === "unit" ? "Unit " + value : value, value));
@@ -415,14 +469,16 @@ function drawTurn(turn) {
   copy.append(icon("copy"), "Copy");
   const save = button("", "Make a flashcard", () => editCard(turn));
   save.append(icon("cards"), "Flashcard");
+  const search = turn.mode === "search";
   const repeat = turn.style === "explain";
-  const explain = button("", repeat ? "Ask again with the current settings" :
+  const explain = button("", search ? "Search again" : repeat ? "Ask again with the current settings" :
     "Explain this question using the current settings", () => {
     if (controller) return;
-    setMode("ask");
+    if (search) exact = Boolean(turn.exact);
+    setMode(search ? "search" : "ask");
     return submit(null, turn);
   });
-  explain.append(icon("refresh"), repeat ? "Ask again" : "Explain");
+  explain.append(icon("refresh"), search ? "Search again" : repeat ? "Ask again" : "Explain");
   label.append(explain, save, copy);
   const body = element("div", "response");
   const loading = element("div", "loading");
@@ -446,11 +502,11 @@ function drawTurn(turn) {
     const autoScroll = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 100;
     copy.hidden = !turn.answer || Boolean(progress);
     save.hidden = !turn.evidence?.length || Boolean(progress);
-    explain.hidden = Boolean(progress) || turn.mode !== "ask" || turn.lookup || (!turn.answer && !turn.warning);
+    explain.hidden = Boolean(progress) || (!turn.warning && (search || turn.lookup || !turn.answer));
     body.hidden = !turn.answer;
     if (turn.evidence?.length) {
       while (rendered < turn.evidence.length) appendEvidence(body, turn, rendered++);
-    } else answerText(body, turn.answer, turn.hits);
+    } else answerText(body, turn.answer || "", turn.hits);
     warning.hidden = !turn.warning;
     warning.textContent = turn.warning;
     loading.hidden = !progress;
@@ -523,17 +579,15 @@ function openChat(chat) {
   controller?.abort();
   citationNavigation(null);
   current = chat;
+  rememberChat();
   $("turns").replaceChildren();
   reading(Boolean(chat));
   if (chat) {
-    subject = chat.subject;
+    subject = chat.subject || "";
     for (const turn of chat.turns) drawTurn(turn)();
   }
   drawSubjects();
   if (chat) {
-    $("unit").value = chat.unit;
-    $("collection").value = chat.collection;
-    onScopeChange();
     scrollDown();
   }
   drawHistory();
@@ -571,13 +625,21 @@ async function submit(event, earlier = null) {
   if (!question) { $("question").focus(); return; }
   clearQuick();
   const unit = $("unit").value, collection = $("collection").value;
-  if (!current) current = {subject, unit, collection, turns: []};
-  const pos = earlier ? current.turns.indexOf(earlier) : current.turns.length;
-  const previous = attachment ? "" : earlier?.previous ?? current.turns[pos - 1]?.question ?? "";
-  const turn = {question, previous, mode, attachment, style: "explain", model: $("modelPicker").value, answer: "",
-    hits: [], evidence: [], warning: ""};
-  current.turns.push(turn);
-  chats = [current, ...chats.filter(chat => chat !== current)].slice(0, 20);
+  if (!current) current = {id: historyId(), subject, unit, collection, turns: []};
+  const chat = current;
+  const pos = earlier ? chat.turns.indexOf(earlier) : chat.turns.length;
+  const previous = attachment ? "" : earlier?.previous ?? chat.turns[pos - 1]?.question ?? "";
+  const turn = {id: historyId(), question, previous, mode, exact, attachment, style: "explain",
+    model: $("modelPicker").value, answer: "", hits: [], evidence: [], warning: ""};
+  chat.turns.push(turn);
+  chats = [chat, ...chats.filter(item => item !== chat)];
+  // Store the question before the first await. A reload must never resubmit it.
+  const saveInterrupted = () => saveTurn(chat, {...turn, hits: compactHits(turn),
+    warning: turn.mode === "search" ? "Search interrupted. Select Search again to retry." :
+      "Answer interrupted. Select Ask again to retry."});
+  rememberChat();
+  saveInterrupted();
+  window.addEventListener("pagehide", saveInterrupted);
   drawHistory();
   reading(true);
   if (!earlier) { $("question").value = ""; attachPassage(null); }
@@ -644,8 +706,10 @@ async function submit(event, earlier = null) {
   } catch (error) {
     turn.warning = error.name === "AbortError" ? "Stopped." : error.message;
   } finally {
+    window.removeEventListener("pagehide", saveInterrupted);
     update();
-    compactHits(turn);
+    turn.hits = compactHits(turn);
+    saveTurn(chat, turn);
     working(false);
     controller = null;
   }
@@ -702,5 +766,6 @@ document.addEventListener("keydown", event => {
     openChat(null);
   }
 });
-drawHistory();
+// Restoring a conversation needs the reader and notebook scripts too.
+document.addEventListener("DOMContentLoaded", loadHistory);
 refreshStatus();

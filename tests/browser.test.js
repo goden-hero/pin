@@ -58,24 +58,26 @@ class Element {
   all() { return [this, ...this.children.flatMap(node => node instanceof Element ? node.all() : [])]; }
 }
 
-async function browser(storage, planner = "qwen3:4b") {
+async function browser(storage, planner = "qwen3:4b", tab = new Map(), subjects = []) {
   const el = Object.fromEntries(ids.map(id => [id, new Element(id)]));
   const requests = [], replies = [], copied = [], lookups = [], timers = new Map();
   for (const id of ["readerPane", "notebook", "editor", "resumeReader"]) el[id].hidden = true;
   let selection = null;
-  const document = {
+  const window = new EventTarget();
+  window.getSelection = () => selection;
+  const document = Object.assign(new EventTarget(), {
     createRange() {
       return {selectNodeContents(block) { this.block = block; }, setEnd(node, end) { this.end = end; },
         toString() { return this.block.textContent.slice(0, this.end); }};
     },
     body: new Element("body"), querySelector: tag => tag === "main" ? el.desk : new Element(tag), getElementById: id => el[id],
     createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
-    addEventListener() {}, execCommand(name) {
+    execCommand(name) {
       assert.equal(name, "copy");
       copied.push(this.body.children.at(-1).value);
       return true;
     }
-  };
+  });
   class DOMParser {
     parseFromString(text) {
       const page = new Element("page"), note = new Element("main"), article = new Element("article");
@@ -106,7 +108,7 @@ async function browser(storage, planner = "qwen3:4b") {
   const fetch = async (url, options) => {
     assert.equal(options.cache, "no-store", url);
     if (url === "/api/status") return Response.json({
-      model: "llama3.1:8b", models: ["llama3.1:8b", "mistral:7b"], planner, subjects: [], explanations: true, reader_questions: true
+      model: "llama3.1:8b", models: ["llama3.1:8b", "mistral:7b"], planner, subjects, explanations: true, reader_questions: true
     });
     if (url.startsWith("/read/") || url.startsWith("/api/notes")) {
       return new Promise(resolve => lookups.push({
@@ -123,7 +125,9 @@ async function browser(storage, planner = "qwen3:4b") {
     }
     assert.equal(url, "/api/query");
     requests.push(JSON.parse(options.body));
-    const payload = replies.shift().map(event => JSON.stringify(event) + "\n").join("");
+    const reply = replies.shift();
+    if (reply instanceof ReadableStream) return new Response(reply);
+    const payload = reply.map(event => JSON.stringify(event) + "\n").join("");
     const bytes = new TextEncoder().encode(payload);
     return new Response(new ReadableStream({start(controller) {
       for (let i = 0; i < bytes.length; i += 29) controller.enqueue(bytes.slice(i, i + 29));
@@ -132,12 +136,14 @@ async function browser(storage, planner = "qwen3:4b") {
   };
   const scope = vm.createContext({
     document, fetch, navigator: {}, AbortController, TextDecoderStream, Option: Element, DOMParser,
-    window: {getSelection: () => selection}, confirm: () => true,
+    window, confirm: () => true,
+    sessionStorage: {getItem: key => tab.get(key), setItem: (key, value) => tab.set(key, value)},
     localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
     setTimeout(callback, delay) { timers.set(callback, delay); return callback; },
     clearTimeout(handle) { timers.delete(handle); }, setInterval() {}
   });
   vm.runInContext(app, scope);
+  document.dispatchEvent(new Event("DOMContentLoaded"));
   await new Promise(setImmediate);
   async function ask(events) {
     replies.push([...events, {type: "done"}]);
@@ -149,6 +155,8 @@ async function browser(storage, planner = "qwen3:4b") {
     for (const callback of [...timers.keys()]) { timers.delete(callback); callback(); }
   }
   return {el, ask, requests, replies, copied, lookups, flushTimers, body: document.body,
+    reload: () => browser(storage, planner, tab, subjects),
+    leave: () => window.dispatchEvent(new Event("pagehide")),
     selectText(block, start, end) {
       const node = {parentElement: block};
       selection = {rangeCount: 1, isCollapsed: false, anchorNode: block, focusNode: block,
@@ -178,23 +186,151 @@ test("Explain refreshes an older quote answer without overwriting it or a questi
   assert.equal(requests.at(-1).style, "explain");
   assert.equal(el.question.value, "An unfinished draft");
   assert.deepEqual(JSON.parse(store.get(storeKey))[0].turns.map(t => t.answer),
-    ["Older answer"]);
+    ["Older answer", "New explanation. [1]"]);
   assert.ok(el.turns.all().some(n => n.className === "explanation" && n.children.includes("New explanation.")));
   byTitle(el.history, "Delete chat").onclick();
   assert.equal(store.get(storeKey), "[]");
 });
 
-test("the same question always sends a fresh request and writes no chat to storage", async () => {
+test("the same question always sends a fresh request even with saved history", async () => {
   const store = new Map();
-  const {el, ask, requests} = await browser(store);
+  const {el, ask, requests, reload} = await browser(store);
   await ask([sources, proof]);
   el.new.onclick();
   await ask([sources, {...proof, paragraph: 1, summary: "Fresh output."}]);
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[0], requests[1]);
   assert.ok(el.turns.all().some(n => n.className === "explanation" && n.children.includes("Fresh output.")));
-  assert.equal(store.has(storeKey), false);
-  assert.ok(!(await browser(store)).el.history.all().some(n => n.className === "chat"));
+  const restored = await reload();
+  assert.equal(restored.requests.length, 0);
+  assert.equal(restored.el.history.childElementCount, 2);
+  assert.ok(restored.el.turns.all().some(n => n.className === "explanation" && n.children.includes("Fresh output.")));
+  restored.replies.push([sources, {...proof, summary: "Another answer.", paragraph: 1}, {type: "done"}]);
+  await byTitle(restored.el.turns, "Ask again with the current settings").click();
+  assert.deepEqual(restored.requests, [requests[1]]);
+  assert.ok(restored.el.turns.all().some(n => n.className === "explanation" && n.children.includes("Another answer.")));
+});
+
+test("a reload before the first byte keeps the question and waits for an explicit retry", async () => {
+  const page = await browser(new Map());
+  let stream;
+  page.replies.push(new ReadableStream({start(controller) { stream = controller; }}));
+  page.el.question.value = "How are routes selected?";
+  const pending = page.el.composer.onsubmit({preventDefault() {}});
+  const restored = await page.reload();
+  assert.equal(restored.el.thread.hidden, false);
+  assert.equal(restored.el.turns.all().find(n => n.className === "prompt").textContent, "How are routes selected?");
+  assert.match(restored.el.turns.all().find(n => n.className === "warning").textContent, /interrupted/);
+  assert.equal(restored.requests.length, 0);
+  stream.close();
+  await pending;
+  restored.replies.push([sources, proof, {type: "done"}]);
+  await byTitle(restored.el.turns, "Ask again with the current settings").click();
+  assert.equal(restored.requests[0].question, "How are routes selected?");
+  assert.equal(restored.requests[0].previous, "");
+  assert.equal((await restored.reload()).el.turns.childElementCount, 2);
+});
+
+test("leaving mid-stream saves verified passages with an interruption warning", async () => {
+  const store = new Map();
+  const page = await browser(store);
+  let stream;
+  page.replies.push(new ReadableStream({start(controller) { stream = controller; }}));
+  page.el.question.value = "What is OSPF?";
+  const pending = page.el.composer.onsubmit({preventDefault() {}});
+  stream.enqueue(new TextEncoder().encode([sources, proof].map(e => JSON.stringify(e) + "\n").join("")));
+  await new Promise(setImmediate);
+  page.leave();
+  const restored = await page.reload();
+  assert.equal(restored.el.turns.querySelector("a.cite").href, "/read/12/2/20#evidence");
+  assert.match(restored.el.turns.all().find(n => n.className === "warning").textContent, /interrupted/);
+  assert.ok(!store.get(storeKey).includes("Unrelated detail."));
+  stream.close();
+  await pending;
+});
+
+test("an interrupted exact search can be repeated with the original phrase and mode", async () => {
+  const page = await browser(new Map());
+  page.el.searchMode.onclick();
+  page.el.exact.onclick();
+  const pending = page.ask([sources]);
+  const restored = await page.reload();
+  await pending;
+  assert.equal(restored.requests.length, 0);
+  restored.replies.push([sources, {type: "done"}]);
+  await byTitle(restored.el.turns, "Search again").click();
+  assert.equal(restored.requests[0].mode, "exact");
+  assert.equal(restored.requests[0].question, "Explain routing");
+});
+
+test("deleting a pending chat cannot bring it back when the response finishes", async () => {
+  const page = await browser(new Map());
+  const pending = page.ask([sources, proof]);
+  byTitle(page.el.history, "Delete chat").click();
+  page.leave();
+  await pending;
+  const restored = await page.reload();
+  assert.equal(restored.el.history.childElementCount, 0);
+  assert.equal(restored.el.turns.childElementCount, 0);
+});
+
+test("the open chat, filters and follow-up context survive a reload independently in each tab", async () => {
+  const store = new Map();
+  const subjects = [{subject: "Networks", files: 2, chunks: 4, units: ["3"], collections: ["Lectures"]}];
+  const first = await browser(store, undefined, new Map(), subjects);
+  byTitle(first.el.subjects, "Networks").click();
+  first.el.unit.value = "3";
+  first.el.collection.value = "Lectures";
+  await first.ask([sources, proof]);
+  const second = await browser(store);
+  assert.equal(second.el.turns.childElementCount, 0);
+  second.el.question.value = "A different chat";
+  second.replies.push([sources, proof, {type: "done"}]);
+  await second.el.composer.onsubmit({preventDefault() {}});
+  const restored = await first.reload();
+  assert.equal(restored.el.history.childElementCount, 2);
+  const request = await restored.ask([sources, proof]);
+  assert.equal(request.subject, "Networks");
+  assert.equal(request.collection, "Lectures");
+  assert.equal(request.unit, "3");
+  assert.equal(request.previous, "Explain routing");
+  const other = await second.reload();
+  assert.equal(other.el.turns.all().find(n => n.className === "prompt").textContent, "A different chat");
+  other.el.new.onclick();
+  assert.equal((await other.reload()).el.turns.childElementCount, 0);
+});
+
+test("concurrent follow-ups do not overwrite each other or restore a deleted chat", async () => {
+  const store = new Map();
+  const first = await browser(store);
+  await first.ask([sources, proof]);
+  const second = await browser(store);
+  second.open();
+  const a = first.ask([sources, {...proof, summary: "First tab."}]);
+  const b = second.ask([sources, {...proof, summary: "Second tab."}]);
+  await Promise.all([a, b]);
+  assert.deepEqual(JSON.parse(store.get(storeKey))[0].turns.map(turn => turn.answer),
+    ["Routing with OSPF. [1]", "First tab. [1]", "Second tab. [1]"]);
+  byTitle(first.el.history, "Delete chat").click();
+  await second.ask([sources, proof]);
+  assert.equal(store.get(storeKey), "[]");
+  assert.match(second.el.notice.textContent, /removed in another tab/);
+});
+
+test("storage failures are visible and leave existing messages and live answers intact", async () => {
+  const store = new Map();
+  const page = await browser(store);
+  await page.ask([sources, proof]);
+  const original = store.get(storeKey);
+  store.set = () => { throw new Error("Quota exceeded"); };
+  await page.ask([sources, proof]);
+  assert.equal(page.el.notice.hidden, false);
+  assert.match(page.el.notice.textContent, /Could not save/);
+  assert.equal(page.el.turns.querySelectorAll("a.cite").length, 2);
+  assert.equal(store.get(storeKey), original);
+  byTitle(page.el.history, "Delete chat").click();
+  assert.match(page.el.notice.textContent, /Could not delete/);
+  assert.equal(page.el.history.childElementCount, 1);
 });
 
 test("a stored answer from a previous server version is never shown", async () => {
@@ -242,9 +378,9 @@ test("a mismatched supporting quote prevents the entire sentence from displaying
   assert.ok(!el.turns.all().some(n => n.className === "explanation"));
 });
 
-test("answer depth survives reload while the answer stays in this tab", async () => {
+test("answer depth, sections and clickable citations survive reload", async () => {
   const store = new Map();
-  const {el, ask, open, copied} = await browser(store);
+  const {el, ask, reload} = await browser(store);
   assert.equal(el.depth.value, "detailed");
   el.depth.value = "comprehensive";
   el.depth.onchange();
@@ -252,15 +388,14 @@ test("answer depth survives reload while the answer stays in this tab", async ()
   assert.equal(request.depth, "comprehensive");
   el.searchMode.onclick();
   assert.equal(el.depth.hidden, true);
-  assert.equal((await browser(store)).el.depth.value, "comprehensive");
-  el.new.onclick();
-  open();
-  const nodes = el.turns.all();
+  const restored = await reload();
+  assert.equal(restored.el.depth.value, "comprehensive");
+  const nodes = restored.el.turns.all();
   assert.equal(nodes.find(n => n.className === "answer-topic").textContent, "Overview");
   assert.equal(nodes.find(n => n.tag === "blockquote").textContent, proof.text);
   assert.equal(nodes.find(n => n.className === "cite").href, "/read/12/2/20#evidence");
   await nodes.find(n => n.title === "Copy answer").onclick();
-  assert.deepEqual(copied, ["Overview\nRouting. [1]"]);
+  assert.deepEqual(restored.copied, ["Overview\nRouting. [1]"]);
 });
 
 test("thinking switch survives reload and unavailable planner, search always skips it", async () => {
@@ -281,32 +416,32 @@ test("thinking switch survives reload and unavailable planner, search always ski
   assert.equal((await browser(store)).el.thinking["aria-checked"], "true");
 });
 
-test("citations and previews work in this tab and copying works over HTTP", async () => {
+test("citations and search previews survive reload without retaining whole source chunks", async () => {
   const store = new Map();
-  const {el, ask, open, copied} = await browser(store);
+  const {el, ask, reload} = await browser(store);
   await ask([sources, proof]);
   el.searchMode.onclick();
   await ask([sources]);
-  assert.equal(store.has(storeKey), false);
-  el.new.onclick();
-  open();
-  const nodes = el.turns.all();
+  assert.ok(!store.get(storeKey).includes("Unrelated detail."));
+  const restored = await reload();
+  const nodes = restored.el.turns.all();
   const citations = nodes.filter(n => n.className === "cite" && n.tag === "a");
   assert.equal(citations.length, 1);
   assert.equal(citations[0].href, "/read/12/2/20#evidence");
   assert.equal(nodes.find(n => n.className === "preview").textContent, proof.text);
   assert.match(nodes.find(n => n.className === "source-title").textContent, /Hybrid/);
   await nodes.find(n => n.title === "Copy answer").onclick();
-  assert.deepEqual(copied, ["Routing with OSPF. [1]"]);
+  assert.deepEqual(restored.copied, ["Routing with OSPF. [1]"]);
 });
 
 test("a mismatched passage is rejected and malformed archives are ignored", async () => {
-  const store = new Map([[storeKey, JSON.stringify([null, {turns: []}])]]);
+  const broken = {turns: [{question: "Missing source", hits: [], evidence: [proof]}]};
+  const store = new Map([[storeKey, JSON.stringify([null, {turns: []}, broken])]]);
   const {el, ask} = await browser(store);
   await ask([sources, {...proof, text: "Invented content."}]);
   assert.match(el.turns.all().find(n => n.className === "warning").textContent, /does not match/);
   assert.ok(!store.get(storeKey).includes("Invented content."));
-  assert.ok(!(await browser(store)).el.history.all().some(n => n.className === "chat"));
+  assert.equal((await browser(store)).el.history.childElementCount, 1);
 });
 
 test("comparison rows share the original column headings and keep their own citations", async () => {
@@ -404,7 +539,7 @@ test("flashcards retain just selected quotes and citations after deleting the ch
   assert.equal(el.due.textContent, "1 due");
   byTitle(el.history, "Delete chat").onclick();
   const key = "folio.cards.v1";
-  assert.equal(store.has(storeKey), false);
+  assert.equal(store.get(storeKey), "[]");
   assert.ok(!store.get(key).includes("Routing with OSPF"));
   const page = (await browser(store)).el;
   page.unit.value = "3";
@@ -574,7 +709,7 @@ test("Ask about this uses the exact reader location once and leaves a question d
   el.askPassage.onclick();
   el.removeAnchor.onclick();
   assert.equal((await ask([sources, proof])).anchor, "");
-  assert.equal(store.has(storeKey), false);
+  assert.equal(JSON.parse(store.get(storeKey))[0].turns[1].attachment.address, "12/102/120");
 });
 
 test("find in a lecture wraps in both directions and attaches the right Unicode occurrence", async () => {
