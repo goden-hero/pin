@@ -252,7 +252,7 @@ node tests/browser.test.js
 .env/bin/python evaluate.py
 ```
 
-The Python tests use temporary files and an in-memory Ollama HTTP transport. The optional browser-script tests use Node.js 22 with a simulated DOM. The keyword evaluation checks the first four results of 12 Computer Networks questions. The offline audit verifies the indexed text against the note files, inspects the quote and explanation input windows for 20 questions, and checks cross-page selections, the glossary, quick matches and OSI reader links. It also checks the order of the DNS and TCP steps and the supporting passages for unknown destinations and the Ethernet minimum frame size. These tests measure retrieval and citation integrity. Answer quality needs separate review with the running model. The hybrid evaluation requires local Ollama and a completed embedding pass.
+The Python tests use temporary files and an in-memory Ollama HTTP transport. The optional browser-script tests use Node.js 22 with a simulated DOM. The keyword evaluation checks the first four results of 12 Computer Networks questions. The offline audit verifies the indexed text against the note files, inspects the quote, explanation and plain-language input windows for 20 questions, and checks cross-page selections, the glossary, quick matches and OSI reader links. It also checks the order of the DNS and TCP steps and the supporting passages for unknown destinations and the Ethernet minimum frame size. These tests measure retrieval and citation integrity. Answer quality needs separate review with the running model. The hybrid evaluation requires local Ollama and a completed embedding pass.
 
 ### Review generated answers
 

@@ -51,6 +51,19 @@ class GroundingTests(TestCase):
             self.assertEqual([p["text"] for p in body["evidence"]], [p.text for p in records])
         self.assertEqual(systems[0], systems[1])
 
+    def test_simple_explanation_maps_listed_names_to_current_window_ids(self):
+        listing = replace(proof("Spring XYZ Mount\nMagnetic XYZ Mount\nFixed XYZ Mount"), section="Variants")
+        spring = replace(proof("A spring holds the lens in place.", 2), section="Spring")
+        magnet = replace(proof("A ring holds the lens in place.", 3), section="Magnetic")
+        notes = [listing, spring, replace(spring, text="The spring opens under pressure."), magnet]
+        for parts, expected in [(notes, {"Spring": [2, 3], "Magnetic": [4]}),
+                                ([magnet, listing], {"Magnetic": [1]})]:
+            messages, _ = request("Explain XYZ mounts.", "", parts, "detailed", simple=True)
+            self.assertEqual(json.loads(messages[1]["content"])["variants_to_explain"], expected)
+            self.assertNotIn("Magnetic", messages[0]["content"])
+        messages, _ = request("Explain XYZ mounts.", "", [spring], "detailed", simple=True)
+        self.assertNotIn("variants_to_explain", json.loads(messages[1]["content"]))
+
     def test_overview_can_be_followed_by_an_example_request(self):
         self.assertEqual(overview_key("What is Ethernet? Explain it through a single frame."), "ethernet")
         self.assertEqual(overview_key("Why does a frame need a minimum length?"), "")

@@ -142,15 +142,18 @@ def audit():
                 rows = [r for note in body["notes"] for r in note["passages"]]
             if [row["id"] for row in rows] != list(range(1, len(rows) + 1)):
                 raise SystemExit("Evidence IDs do not match their model window")
+            for name, ids in body.get("variants_to_explain", {}).items():
+                if not ids or any(not 1 <= n <= len(rows) or rows[n-1].get("section") != name for n in ids):
+                    raise SystemExit("Variant references do not match the current source window")
             self.inputs.extend(row["text"] for row in rows)
             return {"sentences": [], "passages": []}
 
-    missed, sizes, prose_missed = [], [], []
+    missed, sizes, prose_missed, simple_missed = [], [], [], []
     windows = 0
     for question, pattern in CASES + MORE_CASES:
         sources_, choices = prepare(question)
         sizes.append(len(choices))
-        for style, failures in (("quotes", missed), ("explain", prose_missed)):
+        for style, failures in (("quotes", missed), ("explain", prose_missed), ("simple", simple_missed)):
             audit_model = PromptAudit()
             list(evidence_stream(audit_model, question, sources_, style=style))
             windows += audit_model.calls
@@ -159,7 +162,9 @@ def audit():
     print(f"Checked {windows} model input windows · Median {median(sizes):g} candidate excerpts")
     print(f"Expected evidence for {len(sizes)-len(missed)}/{len(sizes)} quote selections")
     print(f"Expected evidence for {len(sizes)-len(prose_missed)}/{len(sizes)} explanations")
+    print(f"Expected evidence for {len(sizes)-len(simple_missed)}/{len(sizes)} simple explanations")
     missed.extend(prose_missed)
+    missed.extend(simple_missed)
     question = "What are the seven layers of the OSI model?"
     hits, choices = prepare(question)
     overview = next((part for part in choices if "physical (layer 1)" in part.text.lower()), None)

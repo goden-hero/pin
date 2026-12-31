@@ -200,14 +200,22 @@ def procedure(parts):
 
 def request(question, previous, parts, depth, selection="", *, simple=False, retry=False, web=False):
     limit, instruction = LENGTH[depth]
+    variants = {}
     if not selection and procedure(parts):
         instruction += " Follow the numbered steps in order and cite each step."
     elif not selection and parts and numbered_parts(parts[0].text, question):
         instruction += " Cover each named component in order with its function."
-    elif any(p.section == "Variants" for p in parts):
-        instruction += (" First explain the common idea, then give each named variant a turn."
-                        " Describe what each one does differently in plain words before adding details."
-                        if simple else " Explain the shared mechanism and how each named variant handles a failure.")
+    elif listing := next((p for p in parts if p.section == "Variants"), None):
+        if simple:
+            names = {label[1] for label in LABEL.finditer(listing.text)}
+            for n, part in enumerate(parts, 1):
+                if part.section in names:
+                    variants.setdefault(part.section, []).append(n)
+        if variants:
+            instruction = ("Explain the shared idea in one sentence. Then explain how each variant works"
+                           " in plain words, using its evidence IDs in variants_to_explain.")
+        else:
+            instruction += " Explain the shared mechanism and how each named variant handles a failure."
     elif COMPARE.search(question):
         instruction += " Compare both subjects on the same points."
     elif overview_key(question) and len(parts) > 3:
@@ -216,6 +224,8 @@ def request(question, previous, parts, depth, selection="", *, simple=False, ret
                "evidence": [{"id": n, **({"section": part.section} if part.section else {}),
                              "text": " ".join((part.header + " " + part.text).split())}
                             for n, part in enumerate(parts, 1)]}
+    if variants:
+        content["variants_to_explain"] = variants
     if selection:
         if isinstance(selection, list):
             content["selected_ids"] = selection
