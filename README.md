@@ -59,15 +59,17 @@ Use **Simplify** above an answer or start an Ask question with `@simple`. pin se
 | `@websearch How does a relay work?` | Web search snippets for this question |
 | `@websarch @simple How does a relay work?` | A simpler explanation of web results. Both spellings and either prefix order work. |
 
-Use `@websearch` in **Ask** for a standalone question. pin tries [DuckDuckGo's HTML search](https://safe.duckduckgo.com/duckduckgo-help-pages/features/non-javascript) first. If the search fails, requires a browser check or provides no usable snippets, pin automatically tries [Firecrawl](https://www.firecrawl.dev/search) once. Both requests work without a key. Firecrawl has [daily limits per IP address](https://docs.firecrawl.dev/rate-limits). Web search requires internet access. Ollama runs the answer model locally.
+Use `@websearch` in **Ask** for a standalone question. pin looks up the question in your current library filters. It groups words from matching passages by subject and asks the selected local model to write a search query. This helps distinguish different uses of a term. An explicit topic in your question takes priority. If there are no matches, the model works from your question alone. If the model cannot write a valid query, the search stops before contacting a provider.
 
-Only the question after the commands goes to DuckDuckGo and, if needed, Firecrawl. Leave private material out of it. pin excludes earlier turns, library filters and notes, and blocks web questions with a reader passage attached. Anyone who can reach your pin server can use its search allowance.
+**What leaves your machine?** The provider receives the generated query, which can include terms drawn from your notes and reveal what you study. Leave private material out of web questions. pin keeps the passages, subject labels, filters and previous turns local. It blocks web questions with a reader passage attached. Anyone who can reach your pin server can use its search allowance.
 
-The answer shows which provider supplied the snippets. Check **Cited web snippets** for the wording the model used. A citation opens the original website in a new tab. A snippet can omit context or be out of date. If both providers fail, pin reports the problem and keeps the request separate from your notes.
+pin tries [DuckDuckGo's HTML search](https://safe.duckduckgo.com/duckduckgo-help-pages/features/non-javascript) first. If the search fails, requires a browser check or provides no usable snippets, pin automatically tries [Firecrawl](https://www.firecrawl.dev/search) once with the same query. Both requests work without a key. Firecrawl has [daily limits per IP address](https://docs.firecrawl.dev/rate-limits). Web search requires internet access. Ollama runs the model locally.
+
+The answer shows the provider and the query. When the rewrite adds a distinguishing term, pin checks for matching vocabulary in the result titles and snippets. This check can miss synonyms or accept a different meaning. Only web snippets can support a web answer. Check **Cited web snippets** for the exact wording. A citation opens the original website in a new tab. If the query picked the wrong meaning, name the field in your next question.
 
 **Ask again** and **Simplify** run a fresh search starting with DuckDuckGo. A new question without the web prefix uses your notes. The **Search** tab always searches the local index and treats prefixes as ordinary text.
 
-After upgrading from a version with a provider menu, run `systemctl --user restart folio.service` on the computer running pin and reload the page. Saved chats remain readable. The old provider preference is ignored.
+After upgrading a running service, run `systemctl --user restart folio.service` on the computer running pin and reload the page. Saved chats remain readable.
 
 ### Read and write side by side
 
@@ -243,7 +245,7 @@ This design draws on [multi-stage document processing](https://aclanthology.org/
 - SQLite holds the knowledge base in `data/study.sqlite3`. This includes document metadata, text chunks, full-text search terms and document embeddings. Refresh indexes changed files and removes deleted documents. Background indexing pauses between batches while answering.
 - pin has no application result cache. Each question searches the current index or makes a fresh web search. Semantic search embeds the question again and reads fresh document vectors. Each generated answer makes a fresh model request. Each reader request opens the source file again. Matching text can produce identical answers because generation uses zero temperature.
 - pin sends `keep_alive=0` on embedding, planner and answer calls to ask Ollama to unload the model after each request. This can slow down indexing and repeated questions. Stopping a request closes the Ollama stream at the next response chunk. The time shown with sources measures retrieval.
-- Browser requests and server responses use `no-store`. The chat history lives in this browser for the current site address. Each tab remembers its open chat. History includes the text you submit, attached passages, answers and citation details. Clearing site data removes the history. Use **Delete chat** to remove a single conversation. If storage is full or blocked, pin warns you to copy the message before leaving.
+- Browser requests and server responses use `no-store`. The chat history lives in this browser for the current site address. Each tab remembers its open chat. History includes the text you submit, generated web queries, attached passages, answers and citation details. Clearing site data removes the history. Use **Delete chat** to remove a single conversation. If storage is full or blocked, pin warns you to copy the message before leaving.
 - Preferences, notebook drafts and explicitly saved flashcards are stored separately in this browser. Saving a notebook entry writes a file to the knowledge base.
 
 ## Verify

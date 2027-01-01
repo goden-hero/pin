@@ -13,7 +13,7 @@ let pendingAnchor = null;
 const defaultAsk = "Ask anything about your notes…";
 const prefixHelp = "Start with @simple for plain language or @websearch for web sources.";
 const webNames = {duckduckgo: "DuckDuckGo", firecrawl: "Firecrawl"};
-const restartHelp = "Restart folio.service for automatic web search. Run systemctl --user restart folio.service on the computer running pin, then reload this page.";
+const restartHelp = "Restart folio.service to enable web searches with study context. Run systemctl --user restart folio.service on the computer running pin, then reload this page.";
 let automaticWeb = false;
 const askHints = element("p", "composer-hints", prefixHelp);
 askHints.setAttribute("aria-live", "polite");
@@ -30,7 +30,7 @@ function updateAskHint() {
   if (web) {
     hint = pendingAnchor ? "Remove the reader passage before searching the web." :
       !automaticWeb ? restartHelp :
-      "Only this question goes to DuckDuckGo and, if needed, Firecrawl. Leave out private details.";
+      "pin uses matching notes to write a query locally. It sends the query to DuckDuckGo and, if needed, Firecrawl. The query may reveal your study topic.";
   }
   if (askHints.textContent !== hint) askHints.textContent = hint;
 }
@@ -272,7 +272,7 @@ async function refreshStatus() {
     const response = await fetch("/api/status", {cache: "no-store"});
     if (!response.ok) throw new Error();
     const info = await response.json();
-    automaticWeb = info.automatic_web_search === true;
+    automaticWeb = info.automatic_web_search === true && info.web_query_planning === true;
     updateAskHint();
     subjects = info.subjects;
     $("askPassage").disabled = !info.reader_questions;
@@ -526,8 +526,7 @@ function drawTurn(turn) {
     setMode(search ? "search" : "ask");
     return submit(null, turn);
   });
-  const repeatLabel = turn.web && !turn.answer ? "Retry web search" : "Ask again";
-  explain.append(icon("refresh"), search ? "Search again" : repeat ? repeatLabel : "Explain");
+  explain.append(icon("refresh"));
   const simplify = button("", "Simplify this answer", () => {
     if (controller) return;
     setMode("ask");
@@ -557,6 +556,8 @@ function drawTurn(turn) {
       turn.simple ? "Simple explanation · from your notes" :
       turn.model ? "From your notes · " + modelNames[turn.model] :
         (turn.evidence ? "From your notes" : "Earlier answer · Mistral 7B");
+    explain.replaceChildren(icon("refresh"), search ? "Search again" : repeat ?
+      turn.web && !turn.answer ? "Retry web search" : "Ask again" : "Explain");
     const autoScroll = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 100;
     copy.hidden = !turn.answer || Boolean(progress);
     save.hidden = !turn.evidence?.length || Boolean(progress);
@@ -577,6 +578,9 @@ function drawTurn(turn) {
       const passages = prose ? originalPassages(turn) : [];
       const title = turn.web ? "Web snippets" : prose ? "Sources" : displayed ? "Cited passages" : turn.hits.length ? "Retrieved sources" : "No matching passages";
       results.replaceChildren(element("div", "source-title", title + " · " + turn.retrieval));
+      if (turn.web && typeof turn.search_query === "string" && turn.search_query) {
+        results.append(element("p", "web-query", "Search query: " + turn.search_query));
+      }
       if (turn.glossary?.length) {
         const terms = element("div", "related-terms");
         terms.append(...turn.glossary.map(termLink));
@@ -718,13 +722,13 @@ async function submit(event, earlier = null, simplify = false) {
   reading(true);
   if (!earlier) { $("question").value = ""; attachPassage(null); }
   const update = drawTurn(turn);
-  update(web ? "Searching the web…" : "Searching your notes…");
+  update(web ? "Writing a web search query locally…" : "Searching your notes…");
   scrollDown();
   controller = new AbortController();
   working(true);
   try {
     const response = await post("query", {
-      question, subject: web ? "" : subject, unit: web ? "" : unit, collection: web ? "" : collection,
+      question, subject, unit, collection,
       previous, anchor: web ? "" : attachment?.address || "", mode: mode === "search" && exact ? "exact" : mode,
       model: turn.model, thinking: !web && mode === "ask" && thinking && !$("thinking").disabled, depth, style: turn.style
     }, controller.signal);
@@ -749,7 +753,10 @@ async function submit(event, earlier = null, simplify = false) {
           }
           turn.hits = data.hits;
           turn.web = Boolean(data.web);
-          if (web) turn.provider = data.provider;
+          if (web) {
+            turn.provider = data.provider;
+            turn.search_query = typeof data.search_query === "string" ? data.search_query : "";
+          }
           turn.simple = Boolean(data.simple) || turn.style === "simple";
           if (data.simple) turn.style = "simple";
           turn.lookup = data.mode === "Glossary";
