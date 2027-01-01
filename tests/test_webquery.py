@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpx
 
@@ -11,7 +11,7 @@ from src.database import initialize
 from src.embeddings import Cancelled, ModelError
 from src.explain import stems
 from src.ingest import Subject, sync
-from src.webquery import SCHEMA, topic_words, write_query
+from src.webquery import SCHEMA, planned_web_search, topic_words, write_query
 
 
 class WebQueryTests(unittest.TestCase):
@@ -131,6 +131,21 @@ class WebQueryTests(unittest.TestCase):
         self.models.chat_json.return_value = {"query": "How does MAC handle ethernet frames?", "focus": "MAC"}
         _, focus = write_query(self.db, self.models, "Explain MAC", subject="secretcurriculum")
         self.assertEqual(focus, stems("ethernet frames"))
+
+    def test_provider_only_receives_generated_query_and_response_keeps_it_separate(self):
+        plan = self.models.chat_json.return_value
+        row = dict(title="MAC", url="https://example.org/frames",
+                   description="Medium access control governs frame transmission.")
+        with (patch("src.websearch._duckduckgo", return_value=[]) as first,
+              patch("src.websearch._firecrawl", return_value=[row]) as fallback):
+            result = planned_web_search(self.db, self.models, "What is MAC?", subject="secretcurriculum")
+        for provider in (first, fallback):
+            self.assertEqual(provider.call_args.args[1:], (plan["query"],))
+            self.assertEqual(provider.call_args.kwargs, {})
+        self.assertEqual(result["search_query"], plan["query"])
+        self.assertEqual(result["hits"][0]["text"], row["description"])
+        self.assertNotIn("search_query", result["hits"][0])
+        self.assertNotIn("secretcurriculum", json.dumps(result))
 
     def test_invalid_plans_fail_without_falling_back_to_raw_question(self):
         invalid = [None, [], "invalid json", {}, {"query": "MAC"},

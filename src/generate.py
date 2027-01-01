@@ -194,7 +194,7 @@ def explain_batches(models, tag, question, previous, parts, depth, hits, exclude
             else:
                 selection = marked
         return explain.request(question, previous, group, depth, selection, simple=simple, retry=retry,
-                               web=bool(hits[0].get("url")), search_query=hits[0].get("search_query", ""))
+                               web=bool(hits[0].get("url")))
 
     def prompt(group):
         return build(group)[0]

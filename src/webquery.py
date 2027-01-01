@@ -85,7 +85,6 @@ def planned_web_search(path, models, question, model="", *, cancelled=None, **sc
         raise Cancelled()
     query, focus = write_query(path, models, question, model, **scope)
     result = web_search(query, focus=focus, cancelled=cancelled)
+    # Display the rewrite separately. Only provider snippets enter the answer prompt.
     result["search_query"] = query
-    for hit in result["hits"]:
-        hit["search_query"] = query
     return result
