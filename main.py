@@ -14,7 +14,7 @@ from src.generate import answer
 from src.ingest import embed_pending, sources, sync
 from src.research import research
 from src.retrieve import search
-from src.websearch import web_search
+from src.websearch import PROVIDERS, web_search
 
 
 def parser():
@@ -30,7 +30,7 @@ def parser():
     for name in ("ask", "search"):
         cmd = commands.add_parser(name, help="Get a cited answer" if name == "ask" else "Retrieve passages only")
         cmd.add_argument("question", help=("Optional Ask prefixes: @simple, @websearch (sends the question "
-                                          "to Ollama web search)") if name == "ask" else "Words to search for")
+                                          "to your search provider)") if name == "ask" else "Words to search for")
         cmd.add_argument("-s", "--subject", default="")
         cmd.add_argument("-u", "--unit", default="")
         cmd.add_argument("-c", "--collection", default="")
@@ -39,6 +39,8 @@ def parser():
             cmd.add_argument("-k", "--limit", type=int, default=4)
         else:
             cmd.add_argument("--depth", choices=DEPTHS, default="detailed", help="Answer depth")
+            cmd.add_argument("--web-provider", choices=PROVIDERS, default="ollama",
+                             help="Provider for @websearch only (default Ollama, Firecrawl works without a key)")
             cmd.add_argument("--quotes", action="store_true", help="Return exact excerpts instead of an explanation")
             cmd.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=True,
                              help="Use Qwen3 to plan follow-up searches when available (on by default)")
@@ -88,14 +90,14 @@ def main():
         scope = dict(subject=args.subject, unit=args.unit, collection=args.collection,
                      use_vectors=not args.lexical)
         if web:
-            found = web_search(question)
+            found = web_search(question, provider=args.web_provider)
         elif args.command == "ask":
             for found in research(DB_PATH, models, question, thinking=args.thinking, depth=args.depth, **scope):
                 if found.get("planning"):
                     print(f"Planning follow-up searches with {found['planning']}…", file=sys.stderr)
         else:
             found = search(DB_PATH, models, args.question, limit=args.limit, **scope)
-        label = found["mode"] if web else found["mode"] + " search"
+        label = PROVIDERS[args.web_provider] + " web search" if web else found["mode"] + " search"
         print(f"{label} · {found['ms']} ms", file=sys.stderr)
         if found["warning"]:
             print(found["warning"], file=sys.stderr)

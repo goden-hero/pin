@@ -27,7 +27,7 @@ from .ingest import embed_pending, sources, sync
 from .reader import read_lecture, render, scan, StaleNote
 from .research import research
 from .retrieve import relevant_previous, search, suggest
-from .websearch import web_search
+from .websearch import PROVIDERS, web_search
 
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/pin.svg": ("pin.svg", "image/svg+xml"), "/workspace.js": ("workspace.js", "text/javascript"),
@@ -120,7 +120,8 @@ class StudyApp:
         except ModelError as exc:
             warning = str(exc)
         return dict(subjects=info, progress=self.progress, error=self.error or warning, model=model,
-                    models=choices, planner=planner, explanations=True, reader_questions=True)
+                    models=choices, planner=planner, explanations=True, reader_questions=True,
+                    web_providers=list(PROVIDERS))
 
     def image(self, key, index):
         with connect(self.path) as db:
@@ -168,7 +169,7 @@ class StudyApp:
             if web:
                 if cancelled and cancelled():
                     raise Cancelled()
-                batches = [web_search(question)]
+                batches = [web_search(question, provider=data.get("web_provider", "ollama"))]
             elif generating:
                 batches = research(self.path, models, question, previous=previous, thinking=thinking,
                                    depth=depth, anchor=anchor, **scope)

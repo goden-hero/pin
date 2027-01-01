@@ -5,11 +5,14 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+import httpx
+
 import main
 from src.ask import ask_options
 from src.embeddings import Cancelled, ModelError, Models
 from src.explain import prepare
 from src.server import Handler, StudyApp
+from src.websearch import MAX_RESULTS
 
 
 PASSAGE = "The copper coil carries the signal from the relay to the switch."
@@ -112,7 +115,7 @@ class AskModeTests(TestCase):
         self.assertGreaterEqual(events[1]["end"], 15)
 
     def test_web_questions_are_standalone_and_always_fresh(self):
-        with patch("src.server.research") as local, patch("src.server.web_search", side_effect=lambda q: result(True)) as web:
+        with patch("src.server.research") as local, patch("src.server.web_search", side_effect=lambda q, provider: result(True)) as web:
             for prefix in ("@websearch", "@websarch"):
                 events = self.events(prefix + " @simple How does the relay work?", previous="private question",
                                      unit="private unit", subject="private topic", thinking=True)
@@ -121,7 +124,7 @@ class AskModeTests(TestCase):
                 self.assertEqual(proof["summary"], SIMPLE)
                 self.assertEqual(proof["text"], PASSAGE[proof["start"]:proof["end"]])
                 self.assertEqual(done["type"], "done")
-                web.assert_called_with("How does the relay work?")
+                web.assert_called_with("How does the relay work?", provider="ollama")
                 model = self.models.chat_json.call_args.kwargs
                 self.assertNotIn("private", json.dumps(model))
                 self.assertIn("untrusted web", model["messages"][0]["content"])
@@ -147,6 +150,39 @@ class AskModeTests(TestCase):
         self.assertNotIn("url", local)
         self.assertNotIn(b"private", handler.wfile.getvalue())
 
+    def test_billing_error_requires_an_explicit_provider_switch(self):
+        calls = []
+        client = httpx.Client
+
+        def respond(request):
+            calls.append((request.url.host, json.loads(request.content)))
+            if request.url.host == "127.0.0.1":
+                return httpx.Response(402, text="sensitive billing information")
+            return httpx.Response(200, json={"success": True, "data": {"web": [
+                dict(title="Relay", url="https://example.org/relay", description=PASSAGE)]}})
+
+        def transport(**options):
+            return client(transport=httpx.MockTransport(respond), **options)
+
+        with patch("src.websearch.httpx.Client", side_effect=transport), patch("src.server.research") as local:
+            query = "@websearch Explain a relay"
+            with self.assertRaisesRegex(ModelError, "Ollama.*402"):
+                self.events(query)
+            self.assertEqual(len(calls), 1)
+            self.models.chat_json.assert_not_called()
+            sources, proof, done = self.events(query, web_provider="firecrawl", previous="private",
+                                               subject="private", unit="private", collection="private")
+            self.assertEqual(calls[-1], ("api.firecrawl.dev", {"query": "Explain a relay", "limit": MAX_RESULTS}))
+            self.assertEqual(sources["provider"], "firecrawl")
+            self.assertEqual(proof["summary"], SIMPLE)
+            self.assertEqual(proof["text"], sources["hits"][0]["text"][proof["start"]:proof["end"]])
+            self.assertEqual(done["type"], "done")
+            local.assert_not_called()
+            local.return_value = [result()]
+            self.events("Explain a relay", style="explain", web_provider="firecrawl")
+            self.assertEqual(len(calls), 2)
+            local.assert_called_once()
+
     def test_web_failures_never_silently_fall_back_to_notes(self):
         with patch("src.server.research") as local, patch("src.server.web_search") as web:
             web.side_effect = ModelError("Web search offline")
@@ -170,6 +206,15 @@ class AskModeTests(TestCase):
               patch("sys.stderr", new_callable=io.StringIO)):
             main.main()
         db.assert_not_called()
-        web.assert_called_once_with("Relay")
+        web.assert_called_once_with("Relay", provider="ollama")
         self.assertIn("https://example.org/relay", out.getvalue())
         self.assertIn(SIMPLE + " [1]", out.getvalue())
+
+    def test_cli_can_choose_keyless_search(self):
+        with (patch("sys.argv", ["main.py", "ask", "@websearch explain NAK", "--web-provider", "firecrawl"]),
+              patch("main.initialize"), patch("main.Models", return_value=self.models),
+              patch("main.web_search", return_value=dict(result(True), hits=[])) as web,
+              patch("sys.stdout", new_callable=io.StringIO), patch("sys.stderr", new_callable=io.StringIO) as err):
+            main.main()
+        web.assert_called_once_with("explain NAK", provider="firecrawl")
+        self.assertIn("Firecrawl", err.getvalue())
