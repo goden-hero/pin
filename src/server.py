@@ -27,7 +27,7 @@ from .ingest import embed_pending, sources, sync
 from .reader import read_lecture, render, scan, StaleNote
 from .research import research
 from .retrieve import relevant_previous, search, suggest
-from .websearch import web_search
+from .webquery import planned_web_search
 
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/pin.svg": ("pin.svg", "image/svg+xml"), "/workspace.js": ("workspace.js", "text/javascript"),
@@ -121,7 +121,7 @@ class StudyApp:
             warning = str(exc)
         return dict(subjects=info, progress=self.progress, error=self.error or warning, model=model,
                     models=choices, planner=planner, explanations=True, reader_questions=True,
-                    automatic_web_search=True)
+                    automatic_web_search=True, web_query_planning=True)
 
     def image(self, key, index):
         with connect(self.path) as db:
@@ -167,11 +167,9 @@ class StudyApp:
             self.index_ready.clear()
         try:
             if web:
-                if cancelled and cancelled():
-                    raise Cancelled()
                 if data.get("web_provider"):
                     raise ValueError("Reload pin to use automatic web search. No question was sent.")
-                batches = [web_search(question, cancelled=cancelled)]
+                batches = [planned_web_search(self.path, models, question, model, cancelled=cancelled, **scope)]
             elif generating:
                 batches = research(self.path, models, question, previous=previous, thinking=thinking,
                                    depth=depth, anchor=anchor, **scope)

@@ -17,6 +17,7 @@ from src.websearch import MAX_RESULTS
 
 PASSAGE = "The copper coil carries the signal from the relay to the switch."
 SIMPLE = "The signal travels through a copper coil to the switch."
+PLAN = {"query": "How does an electrical relay work?", "focus": "electrical relay"}
 
 
 def response(text):
@@ -49,7 +50,7 @@ class AskModeTests(TestCase):
                          ("What is a relay?", "simple", True))
         for text in ("email@websearch.org", "@websearching example", "Discuss @websearch"):
             self.assertEqual(ask_options(text), (text, "quotes", False))
-        with patch("src.server.web_search") as provider, patch("src.server.search", return_value=result()) as search:
+        with patch("src.webquery.web_search") as provider, patch("src.server.search", return_value=result()) as search:
             for mode in ("search", "exact"):
                 self.events("@websearch topic", mode=mode)
                 self.assertEqual(search.call_args.args[2], "@websearch topic")
@@ -64,7 +65,7 @@ class AskModeTests(TestCase):
 
     def test_simple_retries_copied_prose_and_retains_the_exact_source(self):
         self.models.chat_json.side_effect = [response(PASSAGE), response(SIMPLE)]
-        with patch("src.server.research", return_value=[result()]) as local, patch("src.server.web_search") as web:
+        with patch("src.server.research", return_value=[result()]) as local, patch("src.webquery.web_search") as web:
             events = self.events("@simple How does the relay work?", depth="comprehensive")
             self.assertEqual(local.call_args.args[2], "How does the relay work?")
             self.assertEqual(local.call_args.kwargs["depth"], "comprehensive")
@@ -115,7 +116,8 @@ class AskModeTests(TestCase):
         self.assertGreaterEqual(events[1]["end"], 15)
 
     def test_web_questions_are_standalone_and_always_fresh(self):
-        with patch("src.server.research") as local, patch("src.server.web_search", side_effect=lambda q, **kw: result(True)) as web:
+        self.models.chat_json.side_effect = [PLAN, response(SIMPLE)] * 2 + [response(SIMPLE)]
+        with patch("src.server.research") as local, patch("src.webquery.web_search", side_effect=lambda q, **kw: result(True)) as web:
             for prefix in ("@websearch", "@websarch"):
                 events = self.events(prefix + " @simple How does the relay work?", previous="private question",
                                      unit="private unit", subject="private topic", thinking=True)
@@ -124,13 +126,17 @@ class AskModeTests(TestCase):
                 self.assertEqual(proof["summary"], SIMPLE)
                 self.assertEqual(proof["text"], PASSAGE[proof["start"]:proof["end"]])
                 self.assertEqual(done["type"], "done")
-                web.assert_called_with("How does the relay work?", cancelled=None)
+                self.assertEqual(sources["search_query"], PLAN["query"])
+                web.assert_called_with(PLAN["query"], focus={"electrical"}, cancelled=None)
                 model = self.models.chat_json.call_args.kwargs
                 self.assertNotIn("private", json.dumps(model))
                 self.assertIn("untrusted web", model["messages"][0]["content"])
-                self.assertEqual(json.loads(model["messages"][1]["content"])["previous_question"], "")
+                payload = json.loads(model["messages"][1]["content"])
+                self.assertEqual(payload["previous_question"], "")
+                self.assertEqual(payload["question"], "How does the relay work?")
+                self.assertEqual(payload["search_query"], PLAN["query"])
             self.assertEqual(web.call_count, 2)
-            self.assertEqual(self.models.chat_json.call_count, 2)
+            self.assertEqual(self.models.chat_json.call_count, 4)
             local.assert_not_called()
             local.return_value = [result()]
             following = self.events("What about this?", style="explain", previous="@websearch private")
@@ -151,6 +157,7 @@ class AskModeTests(TestCase):
         self.assertNotIn(b"private", handler.wfile.getvalue())
 
     def test_automatic_fallback_keeps_notes_history_and_filters_local(self):
+        self.models.chat_json.side_effect = [PLAN, response(SIMPLE), response(SIMPLE)]
         calls = []
         client = httpx.Client
 
@@ -160,7 +167,7 @@ class AskModeTests(TestCase):
                 return httpx.Response(202, text="challenge")
             calls.append((request.url.host, json.loads(request.content)))
             return httpx.Response(200, json={"success": True, "data": {"web": [
-                dict(title="Relay", url="https://example.org/relay", description=PASSAGE)]}})
+                dict(title="Electrical relay", url="https://example.org/relay", description=PASSAGE)]}})
 
         def transport(**options):
             return client(transport=httpx.MockTransport(respond), **options)
@@ -169,8 +176,8 @@ class AskModeTests(TestCase):
             query = "@websearch Explain a relay"
             sources, proof, done = self.events(query, previous="private", subject="private",
                                                unit="private", collection="private")
-            self.assertEqual(calls[0], ("html.duckduckgo.com", b"q=Explain+a+relay"))
-            self.assertEqual(calls[-1], ("api.firecrawl.dev", {"query": "Explain a relay", "limit": MAX_RESULTS}))
+            self.assertEqual(calls[0], ("html.duckduckgo.com", b"q=How+does+an+electrical+relay+work%3F"))
+            self.assertEqual(calls[-1], ("api.firecrawl.dev", {"query": PLAN["query"], "limit": MAX_RESULTS}))
             self.assertEqual(sources["provider"], "firecrawl")
             self.assertEqual(proof["summary"], SIMPLE)
             self.assertEqual(proof["text"], sources["hits"][0]["text"][proof["start"]:proof["end"]])
@@ -181,35 +188,70 @@ class AskModeTests(TestCase):
             self.assertEqual(len(calls), 2)
             local.assert_called_once()
 
+    def test_unrelated_acronym_results_are_skipped_before_generation(self):
+        plan = {"query": "What is a negative acknowledgment (NAK) in networking?",
+                "focus": "negative acknowledgment"}
+        snippet = "A negative acknowledgement tells the sender to resend the packet."
+        wrong = {"title": "NAK computing", "url": "https://example.com/cluster",
+                 "description": "NAK is a GPU cluster."}
+        right = {"title": "NAK", "url": "https://example.org/packets", "description": snippet}
+        self.models.chat_json.side_effect = [plan, response(snippet), plan]
+        with (patch("src.websearch._duckduckgo", return_value=[wrong]) as first,
+              patch("src.websearch._firecrawl", side_effect=[[wrong, right], [wrong]]) as fallback):
+            sources, proof, _ = self.events("@websearch explain NAK")
+            self.assertEqual(first.call_args.args[1], plan["query"])
+            self.assertEqual(fallback.call_args.args[1], plan["query"])
+            self.assertEqual(sources["provider"], "firecrawl")
+            self.assertEqual([h["url"] for h in sources["hits"]], [right["url"]])
+            self.assertEqual(proof["text"], snippet[proof["start"]:proof["end"]])
+            self.assertNotIn("cluster", json.dumps(self.models.chat_json.call_args.kwargs))
+            sources, empty, _ = self.events("@websearch explain NAK")
+            self.assertEqual(sources["hits"], [])
+            self.assertIn("no usable snippets", empty["text"])
+            self.assertEqual(self.models.chat_json.call_count, 3)
+
+    def test_invalid_or_cancelled_rewrite_never_contacts_web_providers(self):
+        with patch("src.websearch.httpx.Client") as client:
+            self.models.chat_json.return_value = {}
+            with self.assertRaisesRegex(ModelError, "Nothing was sent"):
+                self.events("@websearch Explain a relay")
+            self.models.chat_json.reset_mock()
+            self.models.chat_json.return_value = PLAN
+            with self.assertRaises(Cancelled):
+                list(self.app.events({"question": "@websearch Explain a relay"},
+                                     cancelled=lambda: self.models.chat_json.called))
+            client.assert_not_called()
+
     def test_web_failures_never_silently_fall_back_to_notes(self):
-        with patch("src.server.research") as local, patch("src.server.web_search") as web:
+        self.models.chat_json.return_value = PLAN
+        with patch("src.server.research") as local, patch("src.webquery.web_search") as web:
             web.side_effect = ModelError("Web search offline")
             with self.assertRaisesRegex(ModelError, "offline"):
                 self.events("@websearch test")
             web.side_effect = None
             web.return_value = dict(result(True), hits=[])
             self.assertIn("no usable snippets", self.events("@websearch test")[1]["text"])
-            self.models.chat_json.assert_not_called()
+            self.assertEqual(self.models.chat_json.call_count, 2)  # Only planning
             web.return_value = result(True)
-            self.models.chat_json.return_value = response("The relay has a 900 volt copper coil.")
+            self.models.chat_json.side_effect = [PLAN, response("The relay has a 900 volt copper coil.")]
             events = self.events("@websearch test")
             self.assertIn("web snippets", events[1]["text"])
             self.assertNotIn("900", json.dumps(events))
             local.assert_not_called()
 
     def test_cli_uses_same_commands_and_labels_web_citations(self):
+        self.models.chat_json.side_effect = [PLAN, response(SIMPLE)]
         with (patch("sys.argv", ["main.py", "ask", "@simple @websearch Relay"]),
-              patch("main.initialize"), patch("main.connect") as db, patch("main.Models", return_value=self.models),
-              patch("main.web_search", return_value=result(True)) as web, patch("sys.stdout", new_callable=io.StringIO) as out,
+              patch("main.initialize"), patch("main.DB_PATH", None), patch("main.Models", return_value=self.models),
+              patch("src.webquery.web_search", return_value=result(True)) as web, patch("sys.stdout", new_callable=io.StringIO) as out,
               patch("sys.stderr", new_callable=io.StringIO)):
             main.main()
-        db.assert_not_called()
-        web.assert_called_once_with("Relay")
+        web.assert_called_once_with(PLAN["query"], focus={"electrical"}, cancelled=None)
         self.assertIn("https://example.org/relay", out.getvalue())
         self.assertIn(SIMPLE + " [1]", out.getvalue())
 
     def test_stale_client_is_prompted_to_reload_before_automatic_search(self):
-        with patch("src.server.web_search") as web:
+        with patch("src.webquery.web_search") as web:
             with self.assertRaisesRegex(ValueError, "Reload pin"):
                 self.events("@websearch explain NAK", web_provider="ollama")
             web.assert_not_called()

@@ -14,7 +14,8 @@ from src.generate import answer
 from src.ingest import embed_pending, sources, sync
 from src.research import research
 from src.retrieve import search
-from src.websearch import PROVIDERS, web_search
+from src.webquery import planned_web_search
+from src.websearch import PROVIDERS
 
 
 def parser():
@@ -29,7 +30,7 @@ def parser():
     commands.add_parser("status", help="Show indexed subjects and local model availability")
     for name in ("ask", "search"):
         cmd = commands.add_parser(name, help="Get a cited answer" if name == "ask" else "Retrieve passages only")
-        cmd.add_argument("question", help=("Optional Ask prefixes: @simple, @websearch (sends the question "
+        cmd.add_argument("question", help=("Optional Ask prefixes: @simple, @websearch (sends a locally written query "
                                           "to DuckDuckGo, with Firecrawl as fallback)") if name == "ask" else "Words to search for")
         cmd.add_argument("-s", "--subject", default="")
         cmd.add_argument("-u", "--unit", default="")
@@ -85,16 +86,17 @@ def main():
                 empty = not db.execute("SELECT 1 FROM documents LIMIT 1").fetchone()
             if empty:
                 sync(DB_PATH, sources())
-        scope = dict(subject=args.subject, unit=args.unit, collection=args.collection,
-                     use_vectors=not args.lexical)
+        scope = dict(subject=args.subject, unit=args.unit, collection=args.collection)
         if web:
-            found = web_search(question)
+            found = planned_web_search(DB_PATH, models, question, args.model, **scope)
+            print("Search query ·", found["search_query"], file=sys.stderr)
         elif args.command == "ask":
-            for found in research(DB_PATH, models, question, thinking=args.thinking, depth=args.depth, **scope):
+            for found in research(DB_PATH, models, question, thinking=args.thinking, depth=args.depth,
+                                  use_vectors=not args.lexical, **scope):
                 if found.get("planning"):
                     print(f"Planning follow-up searches with {found['planning']}…", file=sys.stderr)
         else:
-            found = search(DB_PATH, models, args.question, limit=args.limit, **scope)
+            found = search(DB_PATH, models, args.question, limit=args.limit, use_vectors=not args.lexical, **scope)
         label = PROVIDERS[found["provider"]] + " web search" if web else found["mode"] + " search"
         print(f"{label} · {found['ms']} ms", file=sys.stderr)
         if found["warning"]:
