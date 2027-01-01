@@ -59,16 +59,15 @@ Use **Simplify** above an answer or start an Ask question with `@simple`. pin se
 | `@websearch How does a relay work?` | Web search snippets for this question |
 | `@websarch @simple How does a relay work?` | A simpler explanation of web results. Both spellings and either prefix order work. |
 
-Type `@websearch` in Ask to show the provider menu. The browser remembers your choice for future web questions. Regular questions use the local index and local models. Web search needs internet access.
+Use `@websearch` in **Ask** for a standalone question. pin tries [DuckDuckGo's HTML search](https://safe.duckduckgo.com/duckduckgo-help-pages/features/non-javascript) first. If the search fails, requires a browser check or provides no usable snippets, pin automatically tries [Firecrawl](https://www.firecrawl.dev/search) once. Both requests work without a key. Firecrawl has [daily limits per IP address](https://docs.firecrawl.dev/rate-limits). Web search requires internet access. Ollama runs the answer model locally.
 
-- **Ollama** is the default. It uses the [experimental local route](https://github.com/ollama/ollama/blob/v0.32.1/server/routes.go#L2010-L2029) to reach [Ollama web search](https://docs.ollama.com/api/web-search). It requires cloud access. Run `ollama signin` on the host if prompted. HTTP 402 means Ollama declined the search for an account or billing reason. Check your search allowance or choose **Retry with Firecrawl** to send just that question to Firecrawl once.
-- **Firecrawl** uses [keyless web search](https://www.firecrawl.dev/search) with [free daily limits per IP address](https://docs.firecrawl.dev/rate-limits). The server sends no API key. Choose Firecrawl in the provider menu to use it for new web questions.
+Only the question after the commands goes to DuckDuckGo and, if needed, Firecrawl. Leave private material out of it. pin excludes earlier turns, library filters and notes, and blocks web questions with a reader passage attached. Anyone who can reach your pin server can use its search allowance.
 
-pin never automatically switches providers. Anyone who can reach your pin server can use its search allowances. The provider sees the question text after the commands, so leave private material out of it.
+The answer shows which provider supplied the snippets. Check **Cited web snippets** for the wording the model used. A citation opens the original website in a new tab. A snippet can omit context or be out of date. If both providers fail, pin reports the problem and keeps the request separate from your notes.
 
-pin excludes earlier turns, note content and library filters, and blocks web requests with a reader passage attached. The local answer model reads the returned snippets. Check the quoted snippet under the answer and follow the citation to open the source site in a new tab. A snippet can omit important context or be out of date.
+**Ask again** and **Simplify** run a fresh search starting with DuckDuckGo. A new question without the web prefix uses your notes. The **Search** tab always searches the local index and treats prefixes as ordinary text.
 
-**Ask again** and **Simplify** on a web answer repeat the search with that answer's provider. A new question without the web prefix uses your notes. The **Search** tab always searches the local index and treats prefixes as ordinary text.
+After upgrading from a version with a provider menu, run `systemctl --user restart folio.service` on the computer running pin and reload the page. Saved chats remain readable. The old provider preference is ignored.
 
 ### Read and write side by side
 
@@ -207,7 +206,6 @@ To reproduce the conversion from the matching PDF, install Poppler’s `pdftotex
 .env/bin/python main.py ask "What is Ethernet?" --depth comprehensive
 .env/bin/python main.py ask "@simple How does a relay work?"
 .env/bin/python main.py ask "@websearch @simple How does a relay work?"
-.env/bin/python main.py ask "@websearch How does a relay work?" --web-provider firecrawl
 .env/bin/python main.py ask "What is Ethernet?" --quotes
 .env/bin/python main.py ask "How does TCP slow start work?" --unit 4
 .env/bin/python main.py ask "What are the seven OSI layers?" --no-thinking
