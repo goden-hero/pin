@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from .embeddings import Cancelled, ModelError
+from .explain import stems
 
 
 DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/"
@@ -134,7 +135,7 @@ def _hits(rows):
     return hits
 
 
-def web_search(question, *, cancelled=None):
+def web_search(question, *, focus=(), cancelled=None):
     """Try a second search only if the first failed or had no usable snippets."""
     if not isinstance(question, str) or not question.strip() or len(question) > 1200:
         raise ValueError("Ask a question between 1 and 1,200 characters.")
@@ -149,6 +150,9 @@ def web_search(question, *, cancelled=None):
             with httpx.Client(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(30, connect=8),
                               headers={"Cache-Control": "no-store"}) as client:
                 hits = _hits(search(client, question))
+                if focus:
+                    # A shared acronym alone cannot distinguish different meanings.
+                    hits = [hit for hit in hits if stems(hit["title"] + " " + hit["text"]).intersection(focus)]
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             detail = "reached its rate limit" if status == 429 else "was unavailable"
