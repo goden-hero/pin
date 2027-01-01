@@ -1,15 +1,16 @@
-"""One fresh request to the user's explicitly selected search provider."""
+"""Fresh, keyless searches for explicitly tagged questions only."""
+from html.parser import HTMLParser
 from time import perf_counter
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
-from .embeddings import ModelError
+from .embeddings import Cancelled, ModelError
 
 
-SEARCH_URL = "http://127.0.0.1:11434/api/experimental/web_search"
+DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/"
 FIRECRAWL_URL = "https://api.firecrawl.dev/v2/search"
-PROVIDERS = {"ollama": "Ollama", "firecrawl": "Firecrawl"}
+PROVIDERS = {"duckduckgo": "DuckDuckGo", "firecrawl": "Firecrawl"}
 MAX_RESULTS = 5
 
 
@@ -28,73 +29,100 @@ def _link(value):
         return None
 
 
-def _results(response, provider):
-    # Provider error bodies can contain account details or the submitted query.
-    name = PROVIDERS[provider]
-    status = response.status_code
-    if status == 402:
-        raise ModelError(f"{name} declined this search (HTTP 402 Payment Required). "
-                         f"Check your {name} web search allowance or choose another provider.")
-    if status == 429:
-        raise ModelError(f"{name} web search has reached its rate limit (HTTP 429). Try again later.")
-    if status in (401, 403):
-        if provider == "firecrawl":
-            raise ModelError(f"Firecrawl declined keyless access (HTTP {status}). Choose another provider.")
-        raise ModelError("Web search needs Ollama cloud access. Sign in with 'ollama signin' "
-                         "and check that cloud features are enabled.")
-    if status == 404 and provider == "ollama":
-        raise ModelError("This Ollama installation does not support web search. Update Ollama and try again.")
-    if not response.is_success:
-        raise ModelError(f"{name} web search is unavailable (HTTP {status}). Try again later.")
+def _destination(href):
+    """Unwrap DuckDuckGo result links locally. Never visit the destination."""
+    try:
+        link = urlsplit(href)
+        if link.hostname in ("duckduckgo.com", "html.duckduckgo.com") or href.startswith("/l/"):
+            if link.path.rstrip("/") == "/l":
+                return parse_qs(link.query).get("uddg", [""])[0]
+            if link.path == "/y.js":  # Sponsored redirect.
+                return ""
+        return href
+    except ValueError:
+        return ""
 
+
+class _DuckResults(HTMLParser):
+    """Read visible text from each organic result, keeping its title and snippet together."""
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.depth = 0
+        self.field = ""
+        self.challenge = self.empty = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = (attrs.get("class") or "").split()
+        if tag == "form" and attrs.get("id") in ("challenge-form", "img-form"):
+            self.challenge = True
+        if "no-results" in classes or "no-results__message" in classes:
+            self.empty = True
+        if tag == "div":
+            if self.depth:
+                self.depth += 1
+            elif "web-result" in classes and "result--ad" not in classes:
+                self.depth = 1
+                self.row = {"title": "", "description": "", "url": ""}
+        if self.depth and tag == "a":
+            self.field = ""
+            if "result__a" in classes:
+                self.row["url"] = _destination(attrs.get("href") or "")
+                self.field = "title"
+            elif "result__snippet" in classes:
+                self.field = "description"
+        if self.field and tag == "br":
+            self.handle_data(" ")
+
+    def handle_data(self, data):
+        if self.field:
+            self.row[self.field] += data
+
+    def handle_endtag(self, tag):
+        if tag == "a":
+            self.field = ""
+        if self.depth and tag == "div":
+            self.depth -= 1
+            if not self.depth:
+                self.rows.append(self.row)
+                self.field = ""
+
+
+def _duckduckgo(client, question):
+    response = client.post(DUCKDUCKGO_URL, data={"q": question}, headers={"Accept": "text/html"})
+    if response.status_code == 202:
+        raise ModelError("DuckDuckGo requested a browser check.")
+    response.raise_for_status()
+    page = _DuckResults()
+    page.feed(response.text)
+    page.close()
+    if page.challenge:
+        raise ModelError("DuckDuckGo requested a browser check.")
+    if not page.rows and not page.empty:
+        raise ModelError("DuckDuckGo returned an unrecognized page.")
+    return page.rows
+
+
+def _firecrawl(client, question):
+    response = client.post(FIRECRAWL_URL, json={"query": question, "limit": MAX_RESULTS})
+    response.raise_for_status()
     payload = response.json()
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("success") is not True or not isinstance(payload.get("data"), dict):
         raise ValueError("Invalid response")
-    if provider == "ollama":
-        rows = payload.get("results")
-        if "results" in payload and rows is None:
-            return []
-    else:
-        if payload.get("success") is not True or not isinstance(payload.get("data"), dict):
-            raise ValueError("Invalid response")
-        rows = payload["data"].get("web")
+    rows = payload["data"].get("web")
     if not isinstance(rows, list):
         raise ValueError("Missing search results")
     return rows
 
 
-def web_search(question, provider="ollama"):
-    """Send only the cleaned question; preserve each returned snippet verbatim."""
-    if not isinstance(question, str) or not question.strip() or len(question) > 1200:
-        raise ValueError("Ask a question between 1 and 1,200 characters.")
-    if provider not in PROVIDERS:
-        raise ValueError("Choose Ollama or Firecrawl for web search.")
-    name = PROVIDERS[provider]
-    if provider == "firecrawl":
-        url, limit_key, snippet_key = FIRECRAWL_URL, "limit", "description"
-    else:
-        url, limit_key, snippet_key = SEARCH_URL, "max_results", "content"
-    started = perf_counter()
-    try:
-        with httpx.Client(trust_env=False, follow_redirects=False,
-                          timeout=httpx.Timeout(30, connect=2)) as client:
-            response = client.post(url, json={"query": question, limit_key: MAX_RESULTS},
-                                   headers={"Cache-Control": "no-store"})
-            rows = _results(response, provider)
-    except httpx.TimeoutException as exc:
-        raise ModelError(f"{name} web search timed out. Try again.") from exc
-    except (OSError, httpx.HTTPError) as exc:
-        if provider == "firecrawl":
-            raise ModelError("Cannot reach Firecrawl. Check the server's internet connection.") from exc
-        raise ModelError("Cannot reach local Ollama for web search. Start it with 'ollama serve'.") from exc
-    except ValueError as exc:
-        raise ModelError(f"{name} returned an invalid web search response. Try again.") from exc
+def _hits(rows):
     hits = []
     seen = set()
-    for result in rows:
-        if not isinstance(result, dict):
+    for row in rows:
+        if not isinstance(row, dict):
             continue
-        url, title, text = (result.get(key) for key in ("url", "title", snippet_key))
+        url, title, text = (row.get(key) for key in ("url", "title", "description"))
         domain = _link(url)
         if not domain or not isinstance(title, str) or not title.strip() or not isinstance(text, str) or not text.strip():
             continue
@@ -103,5 +131,39 @@ def web_search(question, provider="ollama"):
         seen.add(url)
         hits.append(dict(id="web:" + url, url=url, title=title, text=text, location=domain,
                          subject="", unit="", heading="", collection="Web"))
-    return dict(mode="Web search", provider=provider, ms=round((perf_counter() - started) * 1000),
-                hits=hits, warning="")
+    return hits
+
+
+def web_search(question, *, cancelled=None):
+    """Try a second search only if the first failed or had no usable snippets."""
+    if not isinstance(question, str) or not question.strip() or len(question) > 1200:
+        raise ValueError("Ask a question between 1 and 1,200 characters.")
+    started = perf_counter()
+    failures = []
+    for provider, search in (("duckduckgo", _duckduckgo), ("firecrawl", _firecrawl)):
+        if cancelled and cancelled():
+            raise Cancelled()
+        name = PROVIDERS[provider]
+        try:
+            # Isolate cookies and connections, including between fallback attempts.
+            with httpx.Client(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(30, connect=8),
+                              headers={"Cache-Control": "no-store"}) as client:
+                hits = _hits(search(client, question))
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            detail = "reached its rate limit" if status == 429 else "was unavailable"
+            failures.append(f"{name} {detail} (HTTP {status}).")
+        except httpx.TimeoutException:
+            failures.append(f"{name} timed out.")
+        except (OSError, httpx.HTTPError):
+            failures.append(f"Could not reach {name}.")
+        except ModelError as exc:
+            failures.append(str(exc))
+        except (ValueError, AssertionError):
+            failures.append(f"{name} returned an invalid search response.")
+        else:
+            if hits or provider == "firecrawl":
+                return dict(mode="Web search", provider=provider, ms=round((perf_counter() - started) * 1000),
+                            hits=hits, warning="")
+            failures.append(f"{name} returned no usable snippets.")
+    raise ModelError(" ".join(failures))
