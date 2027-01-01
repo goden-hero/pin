@@ -10,7 +10,7 @@ from src.websearch import MAX_RESULTS, SEARCH_URL, web_search
 
 
 class WebSearchTests(TestCase):
-    def request(self, handler, question="What is a network?"):
+    def request(self, handler, question="What is a network?", provider="ollama"):
         client = httpx.Client
         def factory(**kwargs):
             self.assertFalse(kwargs["trust_env"])
@@ -19,7 +19,9 @@ class WebSearchTests(TestCase):
             self.assertEqual(kwargs["timeout"].read, 30)
             return client(transport=httpx.MockTransport(handler), **kwargs)
         with patch("src.websearch.httpx.Client", side_effect=factory):
-            return web_search(question)
+            if provider == "ollama":
+                return web_search(question)
+            return web_search(question, provider=provider)
 
     def test_only_question_sent_fresh_and_snippet_preserved(self):
         calls = []
@@ -89,4 +91,67 @@ class WebSearchTests(TestCase):
             for question in (None, "", "   ", "x" * 1201):
                 with self.assertRaises(ValueError):
                     web_search(question)
+            client.assert_not_called()
+
+    def test_ollama_402_is_a_friendly_error_without_retry_or_response_body(self):
+        calls = []
+        def handler(request):
+            calls.append(request)
+            return httpx.Response(402, text="private billing response")
+
+        with self.assertRaises(ModelError) as caught:
+            self.request(handler)
+        message = str(caught.exception)
+        self.assertIn("402", message)
+        self.assertIn("Ollama", message)
+        self.assertNotIn("private billing response", message)
+        self.assertEqual(len(calls), 1)
+
+    def test_firecrawl_is_explicit_keyless_and_preserves_snippets(self):
+        calls = []
+        snippet = "  Firecrawl description\nwith spacing.  "
+        def handler(request):
+            calls.append(request)
+            self.assertEqual(str(request.url), "https://api.firecrawl.dev/v2/search")
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(request.headers["Cache-Control"], "no-store")
+            self.assertEqual(json.loads(request.content), {"query": "A clean question", "limit": MAX_RESULTS})
+            self.assertNotIn("authorization", request.headers)
+            return httpx.Response(200, json={"success": True, "data": {"web": [
+                {"title": "Title", "url": "https://example.org/page", "description": snippet}
+            ]}})
+
+        result = self.request(handler, "A clean question", provider="firecrawl")
+        self.request(handler, "A clean question", provider="firecrawl")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["provider"], "firecrawl")
+        self.assertEqual(result["mode"], "Web search")
+        self.assertEqual(result["warning"], "")
+        self.assertEqual(result["hits"][0]["text"], snippet)
+        self.assertEqual(result["hits"][0]["url"], "https://example.org/page")
+        self.assertEqual(result["hits"][0]["location"], "example.org")
+
+    def test_firecrawl_applies_url_safety_and_rejects_invalid_payloads_and_429(self):
+        unsafe = ["javascript:alert(1)", "file:///tmp/note", "//example.org",
+                  "https://user:pass@example.org", "https://example.org:bad",
+                  "https://example.org\\bad", "https://example.org/\npath"]
+        for url in unsafe:
+            with self.subTest(url=url):
+                result = self.request(
+                    lambda request: httpx.Response(200, json={"success": True, "data": {"web": [
+                        {"title": "Title", "url": url, "description": "Body"}
+                    ]}}), provider="firecrawl")
+                self.assertEqual(result["hits"], [])
+
+        for payload in (None, [], {}, {"success": False}, {"success": True, "data": {}},
+                        {"success": True, "data": {"web": "wrong"}}):
+            with self.subTest(payload=payload), self.assertRaisesRegex(ModelError, "invalid web search response"):
+                self.request(lambda request: httpx.Response(200, json=payload), provider="firecrawl")
+        with self.assertRaisesRegex(ModelError, "rate limit"):
+            self.request(lambda request: httpx.Response(429, text="private server details"), provider="firecrawl")
+
+    def test_unknown_provider_fails_before_io(self):
+        with patch("src.websearch.httpx.Client") as client:
+            with self.assertRaises(ValueError):
+                web_search("A clean question", provider="unknown")
             client.assert_not_called()
