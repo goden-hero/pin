@@ -58,7 +58,7 @@ class Element {
   all() { return [this, ...this.children.flatMap(node => node instanceof Element ? node.all() : [])]; }
 }
 
-async function browser(storage, planner = "qwen3:4b", tab = new Map(), subjects = []) {
+async function browser(storage, planner = "qwen3:4b", tab = new Map(), subjects = [], webProviders = ["ollama", "firecrawl"]) {
   const el = Object.fromEntries(ids.map(id => [id, new Element(id)]));
   const requests = [], replies = [], copied = [], lookups = [], timers = new Map();
   for (const id of ["readerPane", "notebook", "editor", "resumeReader"]) el[id].hidden = true;
@@ -108,7 +108,8 @@ async function browser(storage, planner = "qwen3:4b", tab = new Map(), subjects 
   const fetch = async (url, options) => {
     assert.equal(options.cache, "no-store", url);
     if (url === "/api/status") return Response.json({
-      model: "llama3.1:8b", models: ["llama3.1:8b", "mistral:7b"], planner, subjects, explanations: true, reader_questions: true
+      model: "llama3.1:8b", models: ["llama3.1:8b", "mistral:7b"], planner, subjects, explanations: true, reader_questions: true,
+      web_providers: webProviders
     });
     if (url.startsWith("/read/") || url.startsWith("/api/notes")) {
       return new Promise(resolve => lookups.push({
@@ -155,7 +156,7 @@ async function browser(storage, planner = "qwen3:4b", tab = new Map(), subjects 
     for (const callback of [...timers.keys()]) { timers.delete(callback); callback(); }
   }
   return {el, ask, requests, replies, copied, lookups, flushTimers, body: document.body,
-    reload: () => browser(storage, planner, tab, subjects),
+    reload: () => browser(storage, planner, tab, subjects, webProviders),
     leave: () => window.dispatchEvent(new Event("pagehide")),
     selectText(block, start, end) {
       const node = {parentElement: block};
@@ -972,4 +973,70 @@ test("restored unsafe web citations are inert", async () => {
   const unsafeLinks = el.turns.all().filter(node => node.className === "cite");
   assert.equal(unsafeLinks.length, 2);
   assert.ok(unsafeLinks.every(link => link.href === undefined));
+});
+
+test("an Ollama 402 needs an explicit retry and keeps the provider on the new turn", async () => {
+  const storage = new Map();
+  const {el, requests, replies, reload} = await browser(storage);
+  const prompt = "@websearch explain NAK";
+  el.question.value = prompt;
+  el.question.oninput();
+  assert.equal(el.webProvider.hidden, false);
+  assert.equal(el.webProvider.value, "ollama");
+  const error = "Ollama declined this search (HTTP 402 Payment Required).";
+  replies.push([{type: "error", text: error}]);
+  await el.composer.onsubmit({preventDefault() {}});
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].web_provider, "ollama");
+  assert.equal(el.turns.querySelector("div.warning").textContent, error);
+  const restored = await reload();
+  assert.equal(restored.requests.length, 0);
+  const retry = restored.el.turns.querySelector("button.web-retry");
+  assert.equal(retry.hidden, false);
+  const webHit = {...hit, id: "web:https://example.org/", url: "https://example.org/"};
+  const stream = [{...sources, hits: [webHit], web: true, provider: "firecrawl", mode: "Web search"},
+    {...proof, paragraph: 1, summary: "The result is supported."}, {type: "done"}];
+  restored.el.question.value = "Private draft";
+  restored.replies.push(stream);
+  await retry.click();
+  assert.deepEqual(restored.requests[0], {...requests[0], web_provider: "firecrawl"});
+  assert.equal(restored.el.question.value, "Private draft");
+  assert.equal(restored.el.webProvider.value, "ollama");
+  assert.equal(restored.el.turns.querySelector("a.cite").href, webHit.url);
+  restored.replies.push(stream);
+  await restored.el.turns.all().filter(n => n.title === "Ask again with the current settings").at(-1).click();
+  assert.deepEqual(restored.requests[0], restored.requests[1]);
+  assert.equal(restored.requests[1].question, prompt);
+});
+
+test("choosing Firecrawl persists only for tagged questions and never reroutes a local search", async () => {
+  const {el, reload} = await browser(new Map());
+  el.question.value = "@websearch";
+  el.question.oninput();
+  el.webProvider.value = "firecrawl";
+  el.webProvider.onchange();
+  assert.match(el.composer.querySelector("p.composer-hints").textContent, /Firecrawl/);
+  const restored = await reload();
+  assert.equal(restored.el.webProvider.value, "firecrawl");
+  restored.el.question.value = "@websearch explain a relay";
+  restored.el.question.oninput();
+  restored.replies.push([{type: "error", text: "Firecrawl web search has reached its rate limit."}]);
+  await restored.el.composer.onsubmit({preventDefault() {}});
+  assert.equal(restored.requests[0].web_provider, "firecrawl");
+  assert.equal(restored.el.turns.querySelector("button.web-retry").hidden, true);
+  assert.equal(restored.el.webProvider.hidden, true);
+  const local = await restored.ask([sources, proof]);
+  assert.equal(local.web_provider, undefined);
+  assert.equal(local.previous, "");
+  assert.equal(restored.requests.length, 2);
+});
+
+test("a server without provider support cannot receive a Firecrawl query", async () => {
+  const {el, requests} = await browser(new Map(), "", new Map(), [], []);
+  el.question.value = "@websearch explain a relay";
+  el.webProvider.value = "firecrawl";
+  await el.composer.onsubmit({preventDefault() {}});
+  assert.equal(requests.length, 0);
+  assert.match(el.notice.textContent, /Restart folio.service/);
+  assert.equal(el.question.value, "@websearch explain a relay");
 });

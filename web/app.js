@@ -12,6 +12,17 @@ let onScopeChange = () => {};
 let pendingAnchor = null;
 const defaultAsk = "Ask anything about your notes…";
 const prefixHelp = "Start with @simple for plain language or @websearch for web sources.";
+const webNames = {ollama: "Ollama", firecrawl: "Firecrawl"};
+let supportsFirecrawl = false;
+const providerPicker = $("webProvider");
+providerPicker.value = "ollama";
+try {
+  if (localStorage.getItem("pin.webProvider") === "firecrawl") providerPicker.value = "firecrawl";
+} catch {}
+providerPicker.onchange = () => {
+  try { localStorage.setItem("pin.webProvider", providerPicker.value); } catch {}
+  updateAskHint();
+};
 const askHints = element("p", "composer-hints", prefixHelp);
 askHints.setAttribute("aria-live", "polite");
 $("composer").append(askHints);
@@ -21,10 +32,14 @@ function askPrefixFlags(question) {
 }
 function updateAskHint() {
   askHints.hidden = mode !== "ask";
+  const web = mode === "ask" && askPrefixFlags($("question").value.trim()).web;
+  providerPicker.hidden = !web;
+  $("thinking").hidden = mode !== "ask" || web;
   let hint = prefixHelp;
-  if (mode === "ask" && askPrefixFlags($("question").value.trim()).web) {
+  if (web) {
     hint = pendingAnchor ? "Remove the reader passage before searching the web." :
-      "Only this question goes to Ollama web search. Keep private details out of it.";
+      providerPicker.value === "firecrawl" ? "Only this question goes to Firecrawl. Free with daily limits." :
+      "Only this question goes to Ollama. Choose Firecrawl for free searches with daily limits.";
   }
   if (askHints.textContent !== hint) askHints.textContent = hint;
 }
@@ -266,6 +281,7 @@ async function refreshStatus() {
     const response = await fetch("/api/status", {cache: "no-store"});
     if (!response.ok) throw new Error();
     const info = await response.json();
+    supportsFirecrawl = Boolean(info.web_providers?.includes("firecrawl"));
     subjects = info.subjects;
     $("askPassage").disabled = !info.reader_questions;
     $("askPassage").title = info.reader_questions ? "Ask about selected text or the highlighted passage" :
@@ -530,6 +546,12 @@ function drawTurn(turn) {
   const loading = element("div", "loading");
   loading.setAttribute("role", "status");
   const warning = element("div", "warning");
+  const retry = button("web-retry", "Send this question to Firecrawl for a free search", () => {
+    if (controller) return;
+    setMode("ask");
+    return submit(null, turn, false, "firecrawl");
+  });
+  retry.textContent = "Retry with Firecrawl · free with daily limits";
   const results = element("div");
   const prompt = element("div", "prompt", turn.question);
   if (turn.attachment) {
@@ -537,12 +559,13 @@ function drawTurn(turn) {
     line.title = turn.attachment.title;
     prompt.append(line);
   }
-  row.append(prompt, label, body, loading, warning, results);
+  row.append(prompt, label, body, loading, warning, retry, results);
   $("turns").append(row);
   let displayed, displayedHits, rendered = 0;
   return function update(progress = "") {
     const thread = $("thread");
-    answerLabel.textContent = turn.web ? turn.simple ? "Simple web answer" : "Web answer" :
+    answerLabel.textContent = turn.web ? (!turn.answer ? "Web search" : turn.simple ? "Simple web answer" : "Web answer") +
+      " · " + (turn.provider === "firecrawl" ? "Firecrawl" : "Ollama") :
       turn.mode === "search" ? "Search results" : turn.lookup ? "From your glossary" :
       turn.simple ? "Simple explanation · from your notes" :
       turn.model ? "From your notes · " + modelNames[turn.model] :
@@ -558,6 +581,8 @@ function drawTurn(turn) {
     } else answerText(body, turn.answer || "", turn.hits);
     warning.hidden = !turn.warning;
     warning.textContent = turn.warning;
+    retry.hidden = Boolean(progress) || !turn.web || turn.provider === "firecrawl" ||
+      !turn.warning || turn.warning === "Stopped." || Boolean(turn.retrieval || turn.attachment);
     loading.hidden = !progress;
     loading.textContent = progress;
     if (turn.retrieval && (displayedHits !== turn.hits || displayed !== (turn.evidence?.length || 0))) {
@@ -667,7 +692,7 @@ function working(busy) {
   $("send").title = busy ? "Stop answer" : "Send question";
   $("send").setAttribute("aria-label", $("send").title);
 }
-async function submit(event, earlier = null, simplify = false) {
+async function submit(event, earlier = null, simplify = false, retryProvider = "") {
   event?.preventDefault();
   if (controller) { controller.abort(); return; }
   const attachment = earlier ? earlier.attachment : pendingAnchor;
@@ -676,10 +701,16 @@ async function submit(event, earlier = null, simplify = false) {
   if (!question) { $("question").focus(); return; }
   const flags = mode === "ask" ? askPrefixFlags(question.trim()) : {};
   const web = Boolean(flags.web);
+  // A retry keeps its original destination even if the composer preference changed.
+  const provider = web ? retryProvider || (earlier ? earlier.provider || "ollama" : providerPicker.value) : "";
   const simple = Boolean(simplify || flags.simple || earlier?.style === "simple");
   if (web && attachment) {
     updateAskHint();
     $("question").focus();
+    return;
+  }
+  if (provider === "firecrawl" && !supportsFirecrawl) {
+    notice("Restart folio.service and reload pin to enable Firecrawl. No question was sent.");
     return;
   }
   clearQuick();
@@ -689,7 +720,7 @@ async function submit(event, earlier = null, simplify = false) {
   const pos = earlier ? chat.turns.indexOf(earlier) : chat.turns.length;
   const prior = chat.turns[pos - 1];
   const previous = web || attachment ? "" : earlier?.previous ?? (prior?.web ? "" : prior?.question ?? "");
-  const turn = {id: historyId(), question, previous, mode, exact, attachment, web, simple, style: simple ? "simple" : "explain",
+  const turn = {id: historyId(), question, previous, mode, exact, attachment, web, provider, simple, style: simple ? "simple" : "explain",
     model: $("modelPicker").value, answer: "", hits: [], evidence: [], warning: ""};
   chat.turns.push(turn);
   chats = [chat, ...chats.filter(item => item !== chat)];
@@ -704,13 +735,14 @@ async function submit(event, earlier = null, simplify = false) {
   reading(true);
   if (!earlier) { $("question").value = ""; attachPassage(null); }
   const update = drawTurn(turn);
-  update(web ? "Searching the web…" : "Searching your notes…");
+  update(web ? "Searching with " + webNames[provider] + "…" : "Searching your notes…");
   scrollDown();
   controller = new AbortController();
   working(true);
   try {
     const response = await post("query", {
       question, subject: web ? "" : subject, unit: web ? "" : unit, collection: web ? "" : collection,
+      ...(web ? {web_provider: provider} : {}),
       previous, anchor: web ? "" : attachment?.address || "", mode: mode === "search" && exact ? "exact" : mode,
       model: turn.model, thinking: !web && mode === "ask" && thinking && !$("thinking").disabled, depth, style: turn.style
     }, controller.signal);
@@ -729,7 +761,8 @@ async function submit(event, earlier = null, simplify = false) {
           if (data.cached) {
             throw new Error("The server returned a stored answer. Restart folio.service and ask again.");
           }
-          if (web !== Boolean(data.web) || (simple && !data.simple)) {
+          if (web !== Boolean(data.web) || (web && (data.provider || "ollama") !== provider) ||
+              (simple && !data.simple)) {
             throw new Error("This command needs the updated pin server. Restart folio.service and ask again.");
           }
           turn.hits = data.hits;
