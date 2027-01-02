@@ -42,7 +42,7 @@ def parser():
             cmd.add_argument("--depth", choices=DEPTHS, default="detailed", help="Answer depth")
             cmd.add_argument("--quotes", action="store_true", help="Return exact excerpts instead of an explanation")
             cmd.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=True,
-                             help="Use Qwen3 to plan follow-up searches when available (on by default)")
+                             help="Plan follow-up searches with Qwen3 4B Instruct when available (on by default)")
             cmd.add_argument("--model", choices=CHAT_MODELS, default="",
                              help=f"Use a specific model (default is the first installed of {', '.join(CHAT_MODELS)})")
     return cli

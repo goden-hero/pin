@@ -1051,3 +1051,16 @@ test("automatic web search requires local query planning support", async () => {
   assert.equal(requests.length, 0);
   assert.match(el.notice.textContent, /Restart folio.service/);
 });
+
+test("Thinking starts on for Instruct, names the planner and respects an explicit opt-out", async () => {
+  const store = new Map();
+  const tag = "qwen3:4b-instruct";
+  const {el, ask, reload} = await browser(store, tag);
+  assert.equal(el.thinking["aria-checked"], "true");
+  assert.match(el.thinking.title, /Qwen3 4B Instruct/);
+  assert.equal((await ask([{...sources, planning: tag}, {...sources, thinking: tag}, proof])).thinking, true);
+  assert.match(el.turns.querySelector("div.source-title").textContent, /Search planned with Qwen3 4B Instruct/);
+  el.thinking.onclick();
+  const reloaded = await reload();
+  assert.equal((await reloaded.ask([sources, proof])).thinking, false);
+});

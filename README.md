@@ -1,6 +1,6 @@
 # pin
 
-pin answers questions using local study notes by default. The browser and CLI share a searchable index built with Nomic embeddings. Qwen3 4B can plan follow-up searches. Llama 3.1 8B or Mistral 7B writes an explanation and identifies the supporting passages for each sentence. An explicit `@websearch` prefix lets you ask a standalone question using web sources.
+pin answers questions using local study notes by default. The browser and CLI share a searchable index built with Nomic embeddings. Qwen3 4B Instruct plans follow-up searches by default. Llama 3.1 8B or Mistral 7B writes an explanation and identifies the supporting passages for each sentence. An explicit `@websearch` prefix lets you ask a standalone question using web sources.
 
 ## First run
 
@@ -20,7 +20,7 @@ Put some Markdown or text files in `data/notes/Computer Networks/`, or [point pi
 ```bash
 ollama pull nomic-embed-text
 ollama pull llama3.1:8b
-ollama pull qwen3:4b  # optional search planning
+ollama pull qwen3:4b-instruct  # default search planner
 ```
 
 Your notes, local configuration, database and evaluation outputs stay out of Git by default. Keep the app on localhost unless you trust everyone who can reach its port. It has no login.
@@ -40,7 +40,7 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765). Use `serve --port 8766` to 
 - **Recent chats** saves your question when you send it. Reloading the tab reopens that chat with its answers, search previews and citations. If a reload interrupts a reply, use **Ask again** or **Search again** to retry. Reloading alone never submits another request to the model.
 - **Explain** on a previous excerpt answer runs the question again with the current settings. **Ask again** runs a fresh search with your current depth, model and Thinking choices. It keeps the original passage and leaves an unsent question intact.
 - **Answer depth** is saved separately from Thinking. **Brief** allows up to three sentences, **Detailed** up to eight and **Comprehensive** up to thirteen. Detailed is the default. A request for a short answer overrides this setting. A focused question about frame length stays focused at any depth.
-- **Thinking** is on by default in Ask. Turn it off to skip Qwen3 planning while keeping multi-lecture retrieval and citations. The browser remembers your choice for future questions. The switch is disabled when Qwen3 is unavailable.
+- **Thinking** is on by default in Ask. Qwen3 4B Instruct plans follow-up searches across your notes. The browser remembers your choice. Turning it off skips planning and keeps multi-lecture retrieval and citations available. The switch is disabled when no planner is available.
 - **Search** shows up to four quick matches as you type. Click a match or use ↓ and Enter to open the full lecture with the matching words highlighted. Escape dismisses the list. Press Enter in the search box for up to eight ranked results. Quick matches make no model calls and leave no chat history.
 - **Exact phrase** in Search finds the words in order, including punctuation. You can also wrap a search in double quotes. Matching ignores case and differences in whitespace. A phrase can cross indexing boundaries and page breaks in a note. Exact and quick searches work with Ollama offline.
 - **Glossary** lists the abbreviations in the selected notes. Filter by initials or name and click the entry to open its source. Ask “What does OSPF stand for?” for the exact text of matching entries, including different meanings if present. A direct match skips both models, even with Thinking on. Questions without a glossary match use the usual Ask workflow.
@@ -140,7 +140,7 @@ The app contacts the local Ollama service at `127.0.0.1:11434`. If it isn't runn
 
 The browser and CLI default to **Llama 3.1 8B**. If Llama isn't installed, pin uses Mistral 7B when available. The browser remembers your selection in the top right and uses it in place of the default. Switching models reuses the existing note index.
 
-**Automatic thinking** uses local Qwen3 4B with Ollama's [thinking option](https://docs.ollama.com/capabilities/thinking) to identify related topics for Ask. For example, a question about a layered model can lead to separate searches for each layer. The app uses only the final search phrases and discards the thinking stream. The extra call takes time and cannot guarantee accuracy. If Qwen3 is missing or its response fails validation, pin continues with the original search and any numbered components found in the notes. Check `main.py status` for availability.
+**Thinking** is pin's search planning step. It prefers `qwen3:4b-instruct` independently of the answer model. [Qwen3 4B Instruct](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507) returns search phrases directly. If Instruct is missing, pin can use `qwen3:4b` with Ollama's [thinking option](https://docs.ollama.com/capabilities/thinking). If neither planner is available or the plan is invalid, pin continues with the indexed matches. Turn off Thinking or pass `--no-thinking` to skip this step.
 
 See [First run](#first-run) for installation. To use Mistral as the answer model, run `ollama pull mistral:7b` and choose it in the model menu.
 

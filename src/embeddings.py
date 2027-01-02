@@ -13,6 +13,7 @@ from .context import ContextOverflow
 EMBEDDING_MODEL = "nomic-embed-text"
 CHAT_MODEL = "llama3.1:8b"
 CHAT_MODELS = (CHAT_MODEL, "mistral:7b")
+INSTRUCT = "qwen3:4b-instruct"
 THINKING_MODEL = "qwen3:4b"
 
 
@@ -94,7 +95,7 @@ class Models:
 
     @classmethod
     def thinking_tag(cls, tags):
-        return cls.available(tags, (THINKING_MODEL,)).get(THINKING_MODEL, "")
+        return INSTRUCT if INSTRUCT in tags else cls.available(tags, (THINKING_MODEL,)).get(THINKING_MODEL, "")
 
     @classmethod
     def chat_tag(cls, tags, requested=""):

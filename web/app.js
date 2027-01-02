@@ -43,9 +43,9 @@ function attachPassage(anchor) {
   updateAskHint();
 }
 $("removeAnchor").onclick = () => { attachPassage(null); $("question").focus(); };
-const modelNames = {"mistral:7b": "Mistral 7B", "llama3.1:8b": "Llama 3.1 8B"};
+const modelNames = {"qwen3:4b-instruct": "Qwen3 4B Instruct", "mistral:7b": "Mistral 7B", "llama3.1:8b": "Llama 3.1 8B"};
 let preference = "";
-let thinking = true;
+let thinking = true, planner = "";
 const depths = ["brief", "detailed", "comprehensive"];
 let depth = "detailed";
 try {
@@ -259,12 +259,15 @@ async function post(path, data, signal) {
   if (!response.ok) throw new Error("Request failed (" + response.status + ").");
   return response;
 }
+function plannerName(tag) {
+  return modelNames[tag] || "Qwen3 4B";
+}
 function drawThinking() {
   const toggle = $("thinking");
   toggle.setAttribute("aria-checked", String(thinking && !toggle.disabled));
-  toggle.title = toggle.disabled ? "Qwen3 4B is unavailable" :
-    thinking ? "Thinking on · Qwen3 4B will plan follow-up searches" :
-      "Thinking off · Skip Qwen3 planning for faster answers";
+  toggle.title = toggle.disabled ? "No Qwen3 search planner is available" :
+    thinking ? "Thinking on · " + plannerName(planner) + " will plan follow-up searches" :
+      "Thinking off · Turn on to plan searches with " + plannerName(planner);
 }
 async function refreshStatus() {
   clearTimeout(statusTimer);
@@ -294,7 +297,8 @@ async function refreshStatus() {
     picker.value = models.includes(preference) ? preference : info.model;
     picker.disabled = models.length < 2;
     $("model").title = info.model ? "Select the local model for your next question" : "Ollama unavailable";
-    $("thinking").disabled = !info.planner;
+    planner = info.planner || "";
+    $("thinking").disabled = !planner;
     drawThinking();
     const update = info.explanations && info.reader_questions ? (automaticWeb ? "" : restartHelp) :
       "The server is still running an older version of pin. Restart folio.service to enable reader questions.";
@@ -764,7 +768,7 @@ async function submit(event, earlier = null, simplify = false) {
           planning = data.planning || "";
           turn.retrieval = data.mode + " · " + data.ms + " ms";
           if (data.depth && !turn.lookup) turn.retrieval += " · " + data.depth;
-          if (data.thinking) turn.retrieval += " · Search planned with Qwen3 4B";
+          if (data.thinking) turn.retrieval += " · Search planned with " + plannerName(data.thinking);
           turn.warning = data.warning;
         } else if (data.type === "evidence") {
           for (const part of [data, ...(data.also || [])]) {
@@ -788,7 +792,7 @@ async function submit(event, earlier = null, simplify = false) {
         else if (data.type === "error") throw new Error(data.text);
         else if (data.type === "done") complete = true;
       }
-      const progress = planning ? "Thinking with Qwen3 4B · Looking for related topics…" :
+      const progress = planning ? "Thinking with " + plannerName(planning) + " · Looking for related topics…" :
         "Writing an explanation and checking citations…";
       update(!complete && turn.mode === "ask" ? (turn.answer ? "Loading citations…" : progress) : "");
     }
